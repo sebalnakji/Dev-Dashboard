@@ -1,17 +1,18 @@
 import { useState } from 'react'
 
 import { LoginBadge } from './components/LoginBadge'
-import { goToGrid, goToProject, goToSplit, useHashRoute } from './hooks/useHashRoute'
+import { goToCollab, goToGrid, goToProject, goToSplit, useHashRoute } from './hooks/useHashRoute'
 import { useMonitor } from './hooks/useMonitor'
 import { useNow } from './hooks/useNow'
 import { TabActive } from './hooks/useTabActive'
+import { CollabPage } from './pages/CollabPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { ServerDetail } from './pages/ServerDetail'
 import { SplitPage } from './pages/SplitPage'
 import { MemoryPanel } from './panels/MemoryPanel'
 import { ServerPanel } from './panels/ServerPanel'
 import { SessionPanel } from './panels/SessionPanel'
-import { lastProject, lastScreen } from './projects/remember'
+import { lastMeeting, lastProject, lastScreen } from './projects/remember'
 
 /**
  * 세 탭.
@@ -35,6 +36,11 @@ export default function App() {
     route.view === 'split' ? route.id : undefined,
   )
   if (route.view === 'split' && route.id !== screenId) setScreenId(route.id)
+  // 협업 탭도 같다 — 숨어 있는 동안에는 회의를 다시 읽지 않는다
+  const [meetingId, setMeetingId] = useState<string | null | undefined>(
+    route.view === 'collab' ? route.id : undefined,
+  )
+  if (route.view === 'collab' && route.id !== meetingId) setMeetingId(route.id)
 
   if (route.view === 'server') {
     const selected = servers?.find((s) => s.id === route.id)
@@ -53,7 +59,8 @@ export default function App() {
 
   const onProjects = route.view === 'projects'
   const onSplit = route.view === 'split'
-  const onMonitor = !onProjects && !onSplit
+  const onCollab = route.view === 'collab'
+  const onMonitor = !onProjects && !onSplit && !onCollab
   return (
     // 프로젝트 · 화면분할 탭은 칸마다 따로 스크롤하므로 화면 높이에 맞추고, 모니터링은 내용만큼 늘어난다
     <div className={`flex flex-col ${onMonitor ? 'min-h-full' : 'h-full'}`}>
@@ -66,6 +73,9 @@ export default function App() {
         </Tab>
         <Tab active={onSplit} onClick={() => goToSplit(lastScreen())}>
           화면분할
+        </Tab>
+        <Tab active={onCollab} onClick={() => goToCollab(lastMeeting())}>
+          협업
         </Tab>
         <LoginBadge now={now} />
       </nav>
@@ -82,6 +92,13 @@ export default function App() {
         <TabActive.Provider value={onSplit}>
           <div className={onSplit ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
             <SplitPage selectedId={screenId} />
+          </div>
+        </TabActive.Provider>
+      )}
+      {meetingId !== undefined && (
+        <TabActive.Provider value={onCollab}>
+          <div className={onCollab ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+            <CollabPage selectedId={meetingId} />
           </div>
         </TabActive.Provider>
       )}

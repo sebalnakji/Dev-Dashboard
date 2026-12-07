@@ -26,6 +26,8 @@ import type {
   TaskFileDiff,
   TaskRow,
   PcAbilities,
+  CollabMeetingRow,
+  CollabView,
   ScreenSession,
   ScreensResponse,
 } from '../types'
@@ -222,3 +224,17 @@ export const setScreenCell = (id: string, index: number, session: string | null)
   send<ScreensResponse>('PUT', `${screen(id)}/cells/${index}`, { session })
 export const removeScreen = (id: string) => send<ScreensResponse>('DELETE', screen(id))
 export const saveScreenOrder = (ids: string[]) => send<ScreensResponse>('PUT', '/api/screens/order', { ids })
+
+// --- 협업 ---
+
+const meeting = (id: string) => `/api/collab/${encodeURIComponent(id)}`
+export const fetchMeetings = () => getJson<CollabMeetingRow[]>('/api/collab')
+export const fetchMeeting = (id: string) => getJson<CollabView>(meeting(id))
+export const createMeeting = (name: string, project: string) =>
+  send<CollabView>('POST', '/api/collab', { name, project })
+export const patchMeeting = (id: string, change: { name?: string; codexModel?: string }) =>
+  send<CollabView>('PATCH', meeting(id), change)
+export const deleteMeeting = (id: string) => send<{ ok?: true }>('DELETE', meeting(id))
+/** chat · opinions · code: 글을 보낸다. merge · discard · stop: 글 없이 */
+export const collabAct = (id: string, act: 'chat' | 'opinions' | 'code' | 'merge' | 'discard' | 'stop', text?: string) =>
+  send<CollabView>('POST', `${meeting(id)}/${act}`, text == null ? undefined : { text })

@@ -11,12 +11,14 @@ import { useEffect, useState } from 'react'
  *   #/projects/<키>      프로젝트 탭의 그 프로젝트
  *   #/split              화면분할 탭 (화면은 페이지가 고른다)
  *   #/split/<화면 id>    화면분할 탭의 그 화면
+ *   #/collab/<회의 id>   협업 탭의 그 회의 (#/collab 이면 페이지가 고른다)
  *   #/<서버 id>          그 서버의 상세
  */
 export type Route =
   | { view: 'monitor' }
   | { view: 'projects'; key: string | null }
   | { view: 'split'; id: string | null }
+  | { view: 'collab'; id: string | null }
   | { view: 'server'; id: string }
 
 export function useHashRoute(): Route {
@@ -38,6 +40,9 @@ function readHash(): Route {
   try {
     if (head === 'projects') {
       return { view: 'projects', key: rest.length ? decodeURIComponent(rest.join('/')) : null }
+    }
+    if (head === 'collab') {
+      return { view: 'collab', id: rest.length ? decodeURIComponent(rest.join('/')) : null }
     }
     if (head === 'split') {
       return { view: 'split', id: rest.length ? decodeURIComponent(rest.join('/')) : null }
@@ -73,4 +78,12 @@ export function goToSplit(id: string | null) {
 /** 화면이 스스로 정한 이동(주소에 없음 · 지운 화면)은 이력을 덮어쓴다 — replaceProject 와 같은 까닭 */
 export function replaceSplit(id: string) {
   window.location.replace(`#/split/${encodeURIComponent(id)}`)
+}
+
+export function goToCollab(id: string | null) {
+  window.location.hash = id ? `/collab/${encodeURIComponent(id)}` : '/collab'
+}
+
+export function replaceCollab(id: string) {
+  window.location.replace(`#/collab/${encodeURIComponent(id)}`)
 }

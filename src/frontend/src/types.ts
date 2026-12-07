@@ -496,3 +496,43 @@ export interface ScreenSession {
   /** 파일 · 할 일 링크가 갈 프로젝트. 속하지 않으면 null (링크는 글자로) */
   project: string | null
 }
+
+/** 협업 탭: 역할 */
+export type CollabRole = 'controller' | 'fable' | 'codex' | 'coder'
+/** 협업 회의 목록의 한 줄 */
+export interface CollabMeetingRow {
+  id: string
+  name: string
+  project: string
+  projectName: string
+  busy: CollabRole[]
+}
+export interface CollabMeeting {
+  id: string
+  name: string
+  project: string
+  root: string
+  createdAt: string
+  codexModel: string
+  /** 코더가 일하는 가지 (합치거나 버리기 전까지) */
+  job: { branch: string; path: string; base: string } | null
+}
+/** 회의 기록 한 줄 */
+export interface CollabEntry {
+  id: string
+  at: string
+  role: 'user' | 'system' | CollabRole
+  /** chat · reply · summary · review · opinion_request · opinion · code_request · report · branch · merge · discard · error */
+  kind: string
+  text: string
+  /** 컨트롤러가 낸 질문안 · 작업 지시 */
+  actions?: { opinion?: string; code?: string }
+  /** 의견이 답한 질문 (opinion_request 의 id) */
+  request?: string
+  model?: string
+}
+export interface CollabView {
+  meeting: CollabMeeting
+  log: CollabEntry[]
+  busy: CollabRole[]
+}

@@ -1,0 +1,128 @@
+"""협업 탭의 API — 회의 목록 · 만들기 · 이름 · Codex 모델 · 지우기, 채팅 · 의견 받기 · 코딩 맡기기 ·
+합치기 · 버리기 · 멈추기.
+
+오래 걸리는 일(모델 부르기)은 뒤에서 돌고 곧바로 회의 화면 전체를 돌려준다. 화면은 몇 초마다
+다시 읽어 답을 받는다. 실패는 {"error"} 를 409 (없는 회의는 404) 로.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from devdash import collab, records
+
+router = APIRouter(prefix="/api/collab")
+
+
+def _answer(meeting_id: str | None, act: Callable[[], object]) -> JSONResponse:
+    try:
+        made = act()
+        if meeting_id is None and isinstance(made, dict):
+            meeting_id = made["id"]
+        return JSONResponse(collab.view(meeting_id) if meeting_id else {"ok": True})
+    except KeyError as exc:
+        return JSONResponse({"error": exc.args[0]}, status_code=404)
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+
+@router.get("")
+def list_meetings() -> list[dict]:
+    """회의 목록 — 이름 · 프로젝트 · 돌고 있는 역할."""
+    out = []
+    for m in collab.meetings():
+        info = records.project(m["project"]) or {}
+        out.append(
+            {
+                "id": m["id"],
+                "name": m["name"],
+                "project": m["project"],
+                "projectName": info.get("name") or m["project"],
+                "busy": collab.runner.busy(m["id"]),
+            }
+        )
+    return out
+
+
+class CreateBody(BaseModel):
+    name: str
+    project: str
+
+
+@router.post("")
+def create(body: CreateBody) -> JSONResponse:
+    info = records.project(body.project)
+    if not info:
+        return JSONResponse({"error": "등록되지 않은 프로젝트입니다"}, status_code=409)
+    return _answer(None, lambda: collab.create(body.name, body.project, info["root"]))
+
+
+@router.get("/{meeting_id}")
+def view(meeting_id: str) -> JSONResponse:
+    return _answer(meeting_id, lambda: None)
+
+
+class PatchBody(BaseModel):
+    name: str | None = None
+    codexModel: str | None = None  # noqa: N815 — 화면과 같은 이름
+
+
+@router.patch("/{meeting_id}")
+def patch(meeting_id: str, body: PatchBody) -> JSONResponse:
+    def change() -> None:
+        if body.name is not None:
+            collab.rename(meeting_id, body.name)
+        if body.codexModel is not None:
+            collab.set_codex_model(meeting_id, body.codexModel)
+
+    return _answer(meeting_id, change)
+
+
+@router.delete("/{meeting_id}")
+def remove(meeting_id: str) -> JSONResponse:
+    try:
+        collab.remove(meeting_id)
+    except KeyError as exc:
+        return JSONResponse({"error": exc.args[0]}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"ok": True})
+
+
+class TextBody(BaseModel):
+    text: str
+
+
+@router.post("/{meeting_id}/chat")
+def chat(meeting_id: str, body: TextBody) -> JSONResponse:
+    return _answer(meeting_id, lambda: collab.chat(meeting_id, body.text))
+
+
+@router.post("/{meeting_id}/opinions")
+def opinions(meeting_id: str, body: TextBody) -> JSONResponse:
+    return _answer(meeting_id, lambda: collab.ask_opinions(meeting_id, body.text))
+
+
+@router.post("/{meeting_id}/code")
+def code(meeting_id: str, body: TextBody) -> JSONResponse:
+    return _answer(meeting_id, lambda: collab.code(meeting_id, body.text))
+
+
+@router.post("/{meeting_id}/merge")
+def merge(meeting_id: str) -> JSONResponse:
+    return _answer(meeting_id, lambda: collab.merge(meeting_id))
+
+
+@router.post("/{meeting_id}/discard")
+def discard(meeting_id: str) -> JSONResponse:
+    return _answer(meeting_id, lambda: collab.discard(meeting_id))
+
+
+@router.post("/{meeting_id}/stop")
+def stop(meeting_id: str) -> JSONResponse:
+    """돌고 있는 역할을 모두 끊는다 (각 역할의 기록에 '멈춤' 이 남는다)."""
+    return _answer(meeting_id, lambda: collab.runner.stop(meeting_id))
