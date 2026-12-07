@@ -377,9 +377,7 @@ class SessionService:
     @staticmethod
     def _wait_released(row: dict) -> bool:
         """막 해제한 세션은 관리자 명단에서 빠질 때까지 기다린다. 끝내 안 빠지면 False."""
-        return all(
-            agents.wait_roster_clear(c) for c in {row.get("sessionId"), row.get("resumeId")} if c
-        )
+        return agents.wait_roster_clear(row["id"])
 
     def _resume(self, row: dict) -> None:
         sid = row["id"]
@@ -457,7 +455,7 @@ class SessionService:
 
         # 관리자 명단에서 빠질 때(약 5초)까지 '해제 중'을 유지한 뒤 푼다
         def finish() -> None:
-            agents.wait_roster_clear(row.get("resumeId") or "", limit=OP_TIMEOUT)
+            agents.wait_roster_clear(row["id"], limit=OP_TIMEOUT)
             self._ops.pop(row["id"], None)
 
         self._background(finish)
@@ -478,7 +476,7 @@ class SessionService:
                 return err
             if self._respawns(row):
                 return NO_TALK_START
-            if agents.in_roster(row["resumeId"]):
+            if agents.in_roster(row["id"]):
                 return "아직 정리 중입니다. 잠시 뒤 다시 눌러 주세요"
             args = ["claude", "--resume", row["resumeId"]]
             # 켜질 때까지 '연결 중'으로 둔다 — 그 사이 또 누르면 두 번 열린다
@@ -511,7 +509,7 @@ class SessionService:
         flags = agents.respawn_flags(sid)
         if row.get("pid"):
             kill_tree(row["pid"])
-            agents.wait_roster_clear(row.get("resumeId") or "", limit=OP_TIMEOUT)
+            agents.wait_roster_clear(row["id"], limit=OP_TIMEOUT)
         # 복원 정보를 먼저 적는다 — 지운 뒤에 적다가 실패하면 목록에서는 빠졌는데 복원할 길이 없었다
         with registry.editing(self.path) as data:
             data["deleted"] = [d for d in data["deleted"] if d["id"] != sid]

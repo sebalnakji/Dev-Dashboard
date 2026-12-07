@@ -204,8 +204,8 @@ def check_after_clear(
 
     - 목록(--all · --json)의 sessionId 는 새 번호: 세션 칸이 지금 대화 · 토큰을 이 번호로 읽는다
     - state.json 의 sessionId 는 처음 번호: 이어 열기와 옛 세대 판정이 이 번호를 쓴다
-    - 관리자 명단에는 처음 번호: 끈 뒤 명단에서 빠졌는지를 이 번호로 기다린다 (어긋나면 기다리지
-      않고 이어 열어 복사본이 생길 수 있다)"""
+    - 관리자 명단의 키는 목록 번호: 끈 뒤 명단에서 빠졌는지를 이 번호로 기다린다 (어긋나면
+      기다리지 않고 이어 열어 복사본이 생긴다)"""
     problems = []
     for name, got in (("--all", every), ("--json", live)):
         if got != new:
@@ -213,7 +213,7 @@ def check_after_clear(
     if kept != first:
         problems.append(f"state.json 의 sessionId 가 처음 번호가 아니다: {str(kept)[:8]}")
     if not rostered:
-        problems.append("/clear 뒤 관리자 명단에 처음 번호가 없다")
+        problems.append("/clear 뒤 관리자 명단에 목록 번호가 없다")
     return problems
 
 
@@ -584,19 +584,17 @@ class Runner:
         if r and r.get("pid"):
             kill_tree(r["pid"])
         gone = self.wait(lambda: not (self.row(sid) or {}).get("pid"), 20)
-        # 명단에는 처음 번호만 적힌다 — /clear 한 세션은 목록의 번호로 보면 이미 빠진 것처럼 보인다
-        conv = agents.first_conversation(sid) or (r or {}).get("sessionId") or ""
-        released = self.wait(lambda: not agents.in_roster(conv), 30)
+        # 명단은 목록 번호로 본다 (agents.in_roster)
+        released = self.wait(lambda: not agents.in_roster(sid), 30)
         time.sleep(3)  # 빠진 직후 바로 이어 열면 복사본이 생긴 적이 있다
         return bool(gone and released)
 
     def stop(self, sid: str) -> bool:
         """claude stop 으로 끈다. /clear 를 실어 깨운 세션은 목록 상태가 한동안 working 이라, 이때
         프로세스를 끊으면 관리자가 '죽었다'(crashed)로 보고 다시 띄운다 (2.1.328 확인)."""
-        conv = agents.first_conversation(sid) or (self.row(sid) or {}).get("sessionId") or ""
         self.claude("stop", sid)
         gone = self.wait(lambda: not (self.row(sid) or {}).get("pid"), 30)
-        released = self.wait(lambda: not agents.in_roster(conv), 30)
+        released = self.wait(lambda: not agents.in_roster(sid), 30)
         time.sleep(3)
         return bool(gone and released)
 
@@ -903,7 +901,7 @@ class Runner:
             row.get("sessionId"),
             on.get("sessionId"),
             state().get("sessionId"),
-            bool(self.wait(lambda: agents.in_roster(first), 10)),
+            bool(self.wait(lambda: agents.in_roster(self.a or ""), 10)),
         )
         self.stop(self.a or "")
         if (self.row(self.a) or {}).get("sessionId") != self.first:

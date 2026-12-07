@@ -993,7 +993,7 @@ def cleared(svc, monkeypatch):
     svc.every[0]["sessionId"] = AFTER_CLEAR_A
     svc.waited = []
     monkeypatch.setattr(
-        agents, "wait_roster_clear", lambda conv, limit=20: svc.waited.append(conv) or True
+        agents, "wait_roster_clear", lambda sid, limit=20: svc.waited.append(sid) or True
     )
     return svc
 
@@ -1017,7 +1017,7 @@ def test_clear_한_세션도_해제하면_명단에서_빠질_때까지_기다�
     cleared.live.append(bg(ID_A, AFTER_CLEAR_A, "alpha", cleared.cwd, pid=9, state="done"))
     assert cleared.stop(cleared.entry(ID_A)) is None
     run_background(cleared)
-    assert FIRST_A in cleared.waited
+    assert ID_A in cleared.waited
 
 
 def test_clear_한_세션을_삭제할_때도_처음_번호로_기다리고_복원은_마지막_대화로(
@@ -1027,19 +1027,69 @@ def test_clear_한_세션을_삭제할_때도_처음_번호로_기다리고_복�
     cleared.live.append(bg(ID_A, AFTER_CLEAR_A, "alpha", cleared.cwd, pid=9, state="done"))
     assert cleared.delete(cleared.entry(ID_A)) is None
     run_background(cleared)
-    assert FIRST_A in cleared.waited
+    assert ID_A in cleared.waited
     assert registry.load(cleared.path)["deleted"][0]["sessionId"] == AFTER_CLEAR_A
 
 
 def test_끈_직후_목록이_아직_새_번호여도_처음_대화로_이어_연다(cleared, monkeypatch):
     assert cleared.start(cleared.entry(ID_A)) is None
     run_background(cleared)
-    assert ("resume", cleared.cwd, FIRST_A) in cleared.calls and FIRST_A in cleared.waited
+    assert ("resume", cleared.cwd, FIRST_A) in cleared.calls and ID_A in cleared.waited
     cleared._ops.clear()
     assert cleared.foreground(cleared.entry(ID_A)) is None
     assert ("term", ["claude", "--resume", FIRST_A]) in cleared.calls
 
 
-def test_포그라운드는_처음_번호가_명단에_있으면_기다리게_한다(cleared, monkeypatch):
-    monkeypatch.setattr(agents, "in_roster", lambda conv: conv == FIRST_A)
+def test_포그라운드는_명단에_목록_번호가_있으면_기다리게_한다(cleared, monkeypatch):
+    monkeypatch.setattr(agents, "in_roster", lambda sid: sid == ID_A)
     assert "정리 중" in cleared.foreground(cleared.entry(ID_A))
+
+
+# --- 관리자 명단은 목록 번호(키)로 본다 (2.1.337: 연결하면 복사본이 생기던 버그) ---
+
+
+def roster(tmp_path, monkeypatch, workers: dict) -> None:
+    path = tmp_path / "roster.json"
+    path.write_text(json.dumps({"proto": 1, "workers": workers}), encoding="utf-8")
+    monkeypatch.setattr(agents, "ROSTER", path)
+
+
+def test_명단은_대화_번호가_아니라_목록_번호로_본다(tmp_path, monkeypatch):
+    """관리자가 다시 띄운 세션은 항목의 sessionId 가 마지막 대화다 — 처음 번호로 보면 이미 빠진
+    것으로 보였다. 복사본의 항목에는 이어 연 원래 대화 번호가 들어 있다 — 그 번호를 찾으면 원래
+    세션이 영영 '정리 중' 이었다."""
+    roster(
+        tmp_path,
+        monkeypatch,
+        {
+            ID_A: {"pid": "1", "sessionId": AFTER_CLEAR_A, "attempt": "2"},
+            "cccccccc": {
+                "pid": "2",
+                "dispatch": {"launch": {"mode": "resume", "sessionId": FIRST_B}},
+            },
+        },
+    )
+    assert agents.in_roster(ID_A) is True
+    assert agents.in_roster(ID_B) is False  # 복사본 항목에 대화 번호가 있어도
+    assert agents.in_roster("") is False
+
+
+def test_명단에서_빠진_것을_보면_조금_더_기다린다(tmp_path, monkeypatch):
+    """빠진 직후 이어 열면 관리자가 옛 프로세스를 정리하기 전이라 대화를 갈라 복사본을 만든다."""
+    slept = []
+    states = iter([True, True, False])
+    monkeypatch.setattr(agents, "in_roster", lambda sid: next(states))
+    monkeypatch.setattr(agents.time, "sleep", slept.append)
+    assert agents.wait_roster_clear(ID_A) is True
+    assert slept == [1, 1, agents.RELEASE_GRACE]
+    slept.clear()
+    monkeypatch.setattr(agents, "in_roster", lambda sid: False)
+    assert agents.wait_roster_clear(ID_A) is True and slept == []  # 처음부터 없으면 바로
+
+
+def test_해제_삭제_연결은_목록_번호로_명단을_기다린다(cleared, monkeypatch):
+    monkeypatch.setattr(agents, "remove", lambda sid: None)
+    cleared.live.append(bg(ID_A, AFTER_CLEAR_A, "alpha", cleared.cwd, pid=9, state="done"))
+    cleared.stop(cleared.entry(ID_A))
+    run_background(cleared)
+    assert cleared.waited == [ID_A]

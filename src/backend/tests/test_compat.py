@@ -254,18 +254,17 @@ def test_지금_버전에서_실패한_항목은_상태에_이유와_함께(monk
     ]
 
 
-def test_시험_세션을_끌_때_명단은_처음_대화_번호로_본다(monkeypatch):
-    """/clear 한 뒤에는 목록의 번호가 새 대화다 — 명단에는 처음 번호만 있어, 그 번호로 보면
-    기다리지 않고 다음으로 넘어갔다."""
+def test_시험_세션을_끌_때_명단은_목록_번호로_본다(monkeypatch):
+    """명단 항목의 대화 번호는 처음 · 마지막이 섞여 믿을 수 없다 — 키(목록 번호)로 본다."""
     runner = compat.Runner(lambda line: None)
     asked = []
     monkeypatch.setattr(compat.agents, "first_conversation", lambda sid: "first-1")
-    monkeypatch.setattr(compat.agents, "in_roster", lambda conv: asked.append(conv) or False)
+    monkeypatch.setattr(compat.agents, "in_roster", lambda sid: asked.append(sid) or False)
     monkeypatch.setattr(runner, "row", lambda sid: {"id": sid, "sessionId": "after-clear"})
     monkeypatch.setattr(runner, "claude", lambda *args, **kw: (0, ""))
     monkeypatch.setattr(compat.time, "sleep", lambda s: None)
     assert runner.kill("a") and runner.stop("a")
-    assert asked == ["first-1", "first-1"]
+    assert asked == ["a", "a"]
 
 
 @pytest.mark.parametrize(
@@ -276,7 +275,7 @@ def test_시험_세션을_끌_때_명단은_처음_대화_번호로_본다(monke
         ({"live": "first-1"}, "--json 의 sessionId 가 새 번호가 아니다"),
         ({"live": None}, "--json 의 sessionId 가 새 번호가 아니다"),
         ({"kept": "new-1"}, "state.json 의 sessionId 가 처음 번호가 아니다"),
-        ({"rostered": False}, "관리자 명단에 처음 번호가 없다"),
+        ({"rostered": False}, "관리자 명단에 목록 번호가 없다"),
     ],
 )
 def test_켜진_채_clear_한_뒤_번호가_있을_자리(change, reason):

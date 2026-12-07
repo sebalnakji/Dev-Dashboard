@@ -110,8 +110,7 @@ def all_sessions() -> list:
 def first_conversation(session_id: str) -> str | None:
     """이 세션의 처음 대화 번호 (jobs/<목록 번호>/state.json 의 sessionId). 못 읽으면 None.
 
-    켜진 채 /clear 해도 그대로다. 이어 열기(--resume)와 관리자 명단(in_roster)은 처음 번호를
-    쓴다 — 명단에는 처음 번호만 적혀 있어, 지금 번호로 보면 이미 빠진 것처럼 보인다."""
+    켜진 채 /clear 해도 그대로다. 이어 열기(--resume)는 처음 번호를 쓴다."""
     try:
         state = json.loads((JOBS / session_id / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -295,29 +294,45 @@ def confirm_started(session_id: str, limit: float = 25) -> str | None:
     return None  # 판단할 수 없으면 '연결 중' 표시의 제한 시간에 맡긴다
 
 
-def in_roster(conversation: str) -> bool:
-    """백그라운드 관리자가 아직 이 세션을 '실행 중'으로 쥐고 있는가.
+RELEASE_GRACE = 3.0
+"""초. 명단에서 빠진 것을 본 뒤 이어 열기까지 더 기다리는 시간. 빠진 직후에는 관리자가 옛 프로세스를
+아직 정리하는 중이라 이어 열면 대화를 갈라(fork) 복사본을 만든다
+(2.1.337, 호환 시험도 같은 간격)."""
 
-    프로세스를 끊으면 claude agents 에선 곧바로 pid 가 빠지지만, 관리자 명단에선 약 5초 뒤에
-    빠진다. 그 사이 --resume 하면 '이미 실행 중'으로 보고 복사본을 만든다.
-    내부 파일이라 형식을 해석하지 않고 번호가 들어 있는지만 본다.
+
+def in_roster(session_id: str) -> bool:
+    """백그라운드 관리자가 아직 이 세션(목록 번호)을 '실행 중'으로 쥐고 있는가.
+
+    프로세스를 끊으면 claude agents 에선 곧바로 pid 가 빠지지만, 관리자 명단에선 몇 초 뒤에
+    빠진다. 그 사이 --resume 하면 '이미 실행 중'으로 보고 대화를 갈라 복사본을 만든다.
+
+    명단의 키(목록 번호)로 본다. 대화 번호로 찾으면 둘 다 틀렸다 (2.1.337 에서 겪음):
+    - 항목의 sessionId 는 사람이 띄우면 처음 대화, 관리자가 다시 띄우면 마지막 대화다 — 처음
+      번호로만 보면 이미 빠진 것으로 보여 [해제] 직후 [연결] 을 막지 못했다
+    - 다른 세션(복사본)의 항목에도 '어느 대화를 이어 열었나' 로 원래 대화 번호가 들어 있다 —
+      그 번호를 찾으면 복사본이 켜져 있는 동안 원래 세션은 영영 '정리 중' 이었다
     """
-    if not conversation:
+    if not session_id:
         return False
     try:
         workers = json.loads(ROSTER.read_text(encoding="utf-8")).get("workers", {})
     except (OSError, ValueError):
         return False
-    return conversation in json.dumps(workers)
+    return isinstance(workers, dict) and session_id in workers
 
 
-def wait_roster_clear(conversation: str, limit: float = 20) -> bool:
-    """관리자 명단에서 빠질 때까지 기다린다. limit 초 안에 빠지면 True."""
+def wait_roster_clear(session_id: str, limit: float = 20) -> bool:
+    """관리자 명단에서 빠질 때까지 기다린다. limit 초 안에 빠지면 True.
+    명단에 있던 것을 보았으면 빠진 뒤 RELEASE_GRACE 만큼 더 기다린다."""
     end = time.time() + limit
-    while in_roster(conversation):
+    seen = False
+    while in_roster(session_id):
+        seen = True
         if time.time() > end:
             return False
         time.sleep(1)
+    if seen:
+        time.sleep(RELEASE_GRACE)
     return True
 
 
