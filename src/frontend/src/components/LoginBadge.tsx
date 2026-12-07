@@ -11,7 +11,8 @@ const WARN_DAYS = 3
 const WHY =
   '대시보드가 켜는 세션은 이 PC 의 Claude CLI 로그인을 씁니다.\n' +
   '로그인이 풀리면 세션은 켜져도 Claude 앱에는 연결되지 않습니다.'
-const HOW = '다시 로그인: 터미널에서 claude auth login'
+/** 마우스를 올리면 늘 보인다 — 아직 남아 있어도 미리 다시 로그인해 둘 수 있게 */
+const HOW = '로그인: 터미널에서 claude auth login'
 
 /**
  * 탭 줄 맨 오른쪽의 CLI 로그인 표시. 어느 탭에서든 늘 보인다.
@@ -41,7 +42,7 @@ export function LoginBadge({ now }: { now: number }) {
   if (status === undefined) return null
 
   if (status === null || status.loggedIn === null) {
-    return <Badge dot="bg-gray-600" text="text-gray-500" label="CLI 로그인 확인 못 함" title={WHY} />
+    return <Badge dot="bg-gray-600" text="text-gray-500" label="CLI 로그인 확인 못 함" title={`${WHY}\n${HOW}`} />
   }
   if (!status.loggedIn) {
     return (
@@ -63,7 +64,7 @@ export function LoginBadge({ now }: { now: number }) {
       dot={soon ? 'bg-amber-400' : 'bg-on'}
       text={soon ? 'text-amber-300' : 'text-gray-500'}
       label={days === null ? 'CLI 로그인' : `CLI 로그인 · ${days === 0 ? '오늘 만료' : `${days}일 남음`}`}
-      title={`${WHY}${until}${soon ? `\n${HOW}` : ''}`}
+      title={`${WHY}${until}\n${HOW}`}
     />
   )
 }
