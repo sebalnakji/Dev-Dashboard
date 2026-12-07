@@ -410,6 +410,8 @@ def on_pre_bash(store, key: str, root: str, data: dict) -> None:
             "top": str(top),
             "files": before,
             "at": time.time(),
+            # 명령이 커밋까지 하면 끝난 뒤 상태가 깨끗하다 — 커밋으로 바뀐 파일을 찾을 기준
+            "head": snap.head(top),
         }
         path.write_text(json.dumps({"cache": cache, "pending": pending}), encoding="utf-8")
 
@@ -434,8 +436,10 @@ def on_post_bash(store, tasks_mod, key: str, root: str, data: dict) -> None:
     top = Path(pre["top"])
     was = pre["files"]
     shell_tool = data.get("tool_name") or "Bash"
+    old_head = pre.get("head")  # 옛 훅이 남긴 기록에는 없다
+    made = snap.committed(top, old_head, snap.head(top), pre["at"]) if old_head else []
     changed = []
-    for rel in dict.fromkeys([*snap.status(top), *was]):
+    for rel in dict.fromkeys([*snap.status(top), *was, *made]):
         full = str(top / rel)
         st = snap.file_stat(full)
         if rel in was:
@@ -443,7 +447,7 @@ def on_post_bash(store, tasks_mod, key: str, root: str, data: dict) -> None:
                 continue  # 명령 전에도 고쳐져 있었고 그대로다
             before = was[rel]["blob"]  # 없던 파일이면 None
         else:
-            before = "HEAD"  # 명령 전에는 깨끗했다 — 직전 내용은 마지막 커밋
+            before = "HEAD"  # 명령 전에는 깨끗했다 — 직전 내용은 명령 전의 마지막 커밋
         changed.append((rel, full, st, before))
     if not changed:
         return
@@ -459,7 +463,7 @@ def on_post_bash(store, tasks_mod, key: str, root: str, data: dict) -> None:
         # 이전 · 이후를 따로 뜬다 — 한쪽이 실패해도(git 시간 초과 등) 이미 구한 쪽은 지킨다
         try:
             if before == "HEAD":
-                head = snap.head_content(top, rel)
+                head = snap.head_content(top, rel, old_head or "HEAD")
                 before = snap.put(project_dir, head) if head is not None else None
         except Exception:
             with contextlib.suppress(Exception):

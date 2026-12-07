@@ -52,17 +52,17 @@ def fake(monkeypatch):
     calls: list[tuple] = []
     answers: dict[str, object] = {}
 
-    def claude(cwd, prompt, model, system, session, mode):
+    def claude(cwd, prompt, model, system, session, mode, new=None):
         role = {collab.CONTROLLER_PROMPT: "controller", collab.OPINION_PROMPT: "fable"}.get(
             system, "coder"
         )
-        calls.append((role, prompt, session, mode, cwd))
+        calls.append((role, prompt, session, mode, cwd, new))
         answer = answers.get(role, f"{role} 답")
         if callable(answer):
             answer = answer(cwd, prompt)
         if isinstance(answer, Exception):
             raise answer
-        return answer, session or f"{role}-1"
+        return answer, session or new or f"{role}-1"
 
     def codex(cwd, prompt, model, thread):
         calls.append(("codex", prompt, thread, model, cwd))
@@ -267,7 +267,7 @@ def test_다시_지시하면_같은_가지에서_이어_한다(meeting, fake):
     settle(meeting["id"])
     assert collab.load(meeting["id"])["job"] == first
     coder_calls = [c for c in calls if c[0] == "coder"]
-    assert coder_calls[1][2] == "coder-1"  # 코더도 이어 기억한다
+    assert coder_calls[1][2] == coder_calls[0][5]  # 코더도 미리 정한 그 대화를 잇는다
 
 
 def test_git_이_아닌_프로젝트는_코딩을_맡기지_않는다(tmp_path, fake):
@@ -514,3 +514,38 @@ def test_압축은_그_대화에_compact_를_보낸다(meeting, fake):
     assert any(e["kind"] == "manage" and "압축함" in e["text"] for e in collab.log(meeting["id"]))
     with pytest.raises(ValueError, match="아직 대화가 없습니다"):
         collab.manage(meeting["id"], "compact", "coder")
+
+
+def test_새_코더_대화는_할_일_주인_이름으로_먼저_적어_훅이_변경을_할_일에_붙인다(meeting, fake):
+    """훅은 세션 이름으로 진행 중 할 일을 찾는다 — 이름 없이 부르면 '할 일 없이 고친 변경' 이 된다."""
+    calls, answers = fake
+    store = collab.devdash_store
+    answers["coder"] = coder_writes("b.py")
+    collab.code(meeting["id"], "b.py 를 만든다")
+    settle(meeting["id"])
+    first = next(c for c in calls if c[0] == "coder")
+    assert first[2] is None and first[5]  # 새 대화: 번호를 미리 정해 연다
+    owner = records.tasks.read_meta(tasks_dir("key-1") / meeting["task"]["file"])["session"]
+    info = store.session_info("key-1", first[5])
+    assert info["name"] == owner == "모델협업 · 설계 회의" and info["hinted"] == owner
+    # 같은 가지에서 다시 시키면 그 대화를 잇는다 (번호를 새로 정하지 않는다)
+    collab.code(meeting["id"], "고친다")
+    settle(meeting["id"])
+    again = [c for c in calls if c[0] == "coder"][-1]
+    assert again[2] == first[5] and again[5] is None
+    # 합친 뒤 새 코더는 새 번호로 이름을 넘겨받고, 지난 코더는 이름을 내려놓는다
+    collab.merge(meeting["id"])
+    collab.code(meeting["id"], "c.py 를 만든다")
+    settle(meeting["id"])
+    third = [c for c in calls if c[0] == "coder"][-1]
+    assert third[5] and third[5] != first[5]
+    assert store.session_info("key-1", third[5])["name"] == owner
+    assert store.session_info("key-1", first[5])["name"].startswith(f"{owner} · 지난 코더")
+
+
+def test_회의_이름을_바꾸고_다시_열어도_할_일_주인은_그대로(meeting):
+    collab.rename(meeting["id"], "새 이름")
+    collab.close(meeting["id"])
+    collab.reopen(meeting["id"])
+    meta = records.tasks.read_meta(tasks_dir("key-1") / meeting["task"]["file"])
+    assert meta["status"] == "doing" and meta["session"] == "모델협업 · 설계 회의"

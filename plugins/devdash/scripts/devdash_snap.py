@@ -505,14 +505,60 @@ def status(top: Path) -> dict[str, str]:
     return out
 
 
-def head_content(top: Path, rel: str) -> bytes | None:
-    """마지막 커밋의 그 파일 내용. 커밋에 없으면 None."""
+def head_content(top: Path, rel: str, rev: str = "HEAD") -> bytes | None:
+    """그 커밋(기본: 마지막 커밋)의 그 파일 내용. 커밋에 없으면 None."""
     r = subprocess.run(
-        [*GIT, "--no-optional-locks", "-C", str(top), "cat-file", "blob", f"HEAD:{rel}"],
+        [*GIT, "--no-optional-locks", "-C", str(top), "cat-file", "blob", f"{rev}:{rel}"],
         capture_output=True,
         timeout=GIT_TIMEOUT,
     )
     return r.stdout if r.returncode == 0 else None
+
+
+def _read(top: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [*GIT, "--no-optional-locks", "-C", str(top), *args],
+        capture_output=True,
+        timeout=GIT_TIMEOUT,
+    )
+
+
+def head(top: Path) -> str | None:
+    """마지막 커밋 번호. 커밋이 없으면 None."""
+    r = _read(top, "rev-parse", "--verify", "-q", "HEAD")
+    if r.returncode != 0:
+        return None
+    return r.stdout.decode().strip() or None
+
+
+COMMIT_SLACK = 2.0
+"""커밋 시각은 초 단위라 명령 시작 시각과 견줄 때 둔다."""
+
+
+def committed(top: Path, old: str | None, new: str | None, since: float) -> list[str]:
+    """명령 하나가 old → new 로 직접 만든 커밋들이 바꾼 파일.
+
+    파일을 만들고 커밋까지 한 명령은 끝난 뒤 git 상태가 깨끗해서 상태 비교로는 안 보인다.
+    남의 커밋을 가져온 것(pull · checkout · rebase · merge)은 이 세션이 고친 게 아니라 뺀다:
+    new 가 old 의 뒤에 있고, 병합 커밋이 없고, 모든 커밋이 명령 시작 뒤에 만들어졌을 때만 센다.
+    """
+    if not old or not new or old == new:
+        return []
+    if _read(top, "merge-base", "--is-ancestor", old, new).returncode != 0:
+        return []
+    r = _read(top, "log", "--format=%P %ct", f"{old}..{new}")
+    if r.returncode != 0:
+        return []
+    for line in r.stdout.decode().split("\n"):
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) != 2 or int(parts[-1]) < since - COMMIT_SLACK:
+            return []  # 병합 커밋(부모 둘) · 명령 전에 만들어진 커밋
+    r = _read(top, "diff", "--name-only", "-z", "--no-renames", old, new)
+    if r.returncode != 0:
+        return []
+    return [p for p in r.stdout.decode("utf-8", "replace").split("\0") if p]
 
 
 def put_paths(project_dir: Path, paths: list[str]) -> list[str]:

@@ -93,9 +93,10 @@ OPINION_PROMPT = """너는 협업 회의에서 의견을 내는 역할이다. �
 CODER_PROMPT = """너는 협업 회의의 코더다. 한국어로 보고한다.
 지금 폴더는 이 일만을 위해 만든 git 가지(작업용 복사본)이다.
 받은 지시대로 고치고, 지시에 적힌 테스트를 돌리고, 끝나면 한 커밋으로 남긴다
-(커밋 메시지는 무엇을 왜 바꿨는지 한국어로). 지시 밖의 일은 하지 않는다. 막히면 멈추고 까닭을
-보고한다. 마지막 답에는 바꾼 것 · 테스트 결과 · 남은 걱정을 적는다.
-할 일 기록 파일(T-번호-….md)은 대시보드가 관리하므로 만들거나 고치지 않는다."""
+(커밋 메시지는 무엇을 왜 바꿨는지 한국어로). 지시 밖의 일은 하지 않는다.
+막히면 멈추고 까닭을 보고한다. 마지막 답에는 바꾼 것 · 테스트 결과 · 남은 걱정을 적는다.
+할 일 기록 파일(T-번호-….md)은 대시보드가 관리하므로 만들거나 고치지 않는다 — '[devdash]' 로
+시작하는 기록 알림이 와도 그렇다 (합칠 때 대시보드가 적는다)."""
 
 _BLOCK = re.compile(r"```(의견요청|작업지시|관리)\s*\n(.*?)```", re.S)
 _ROLE_NAMES = {
@@ -272,6 +273,38 @@ def _task_path(m: dict) -> Path | None:
     return path if path.is_file() else None
 
 
+def _task_owner(m: dict) -> str | None:
+    """할 일 파일에 적힌 주인(세션 이름). 할 일이 없거나 주인이 비었으면 None."""
+    from devdash import records
+
+    path = _task_path(m)
+    return (records.tasks.read_meta(path).get("session") or None) if path else None
+
+
+def _coder_session(m: dict) -> str | None:
+    """새 코더 대화의 번호를 미리 정하고, 그 번호에 할 일의 주인 이름을 먼저 적어 둔다.
+
+    devdash 훅은 '세션 이름 → 그 이름의 진행 중 할 일' 로 바뀐 파일 · 스냅샷을 할 일에 붙인다.
+    이름 없이 부르면 훅이 '<프로젝트>_00N' 을 붙여 코더의 변경이 '할 일 없이 고친 변경' 이 됐다.
+    같은 이름을 쥔 다른 대화(이 회의의 지난 코더)는 이름을 바꿔 둔다 — 이름이 겹치면 기록이 섞인다.
+    """
+    owner = _task_owner(m)
+    if not owner:
+        return None
+    sid = str(uuid.uuid4())
+    key = m["project"]
+    folder = devdash_store.project_dir(key) / "sessions"
+    with devdash_store.locked(devdash_store.project_dir(key) / "names"):
+        for path in folder.glob("*.json") if folder.is_dir() else ():
+            if devdash_store.session_info(key, path.stem).get("name") == owner:
+                devdash_store.update_session(
+                    key, path.stem, name=f"{owner} · 지난 코더 {path.stem[:8]}"
+                )
+        # hinted: '작업 기록 폴더' 알림을 내지 않는다 — 할 일 파일은 대시보드가 쓴다
+        devdash_store.update_session(key, sid, name=owner, hinted=owner)
+    return sid
+
+
 def _task_set(m: dict, **values: str) -> None:
     from devdash import records
 
@@ -324,9 +357,10 @@ def close(meeting_id: str) -> dict:
 
 
 def reopen(meeting_id: str) -> dict:
-    """[다시 열기]: 할 일을 다시 진행 중으로."""
+    """[다시 열기]: 할 일을 다시 진행 중으로. 주인 이름은 그대로 둔다 — 회의 이름을 바꿨어도
+    코더 세션이 받은 이름과 어긋나지 않게."""
     m = load(meeting_id)
-    _task_set(m, status="doing", session=_session_name(m["name"]))
+    _task_set(m, status="doing")
     append(meeting_id, "system", "reopen", "회의를 다시 열었습니다")
     return _edit(meeting_id, lambda x: x.update(closed=False))
 
@@ -417,9 +451,16 @@ def _manage_line(line: str) -> dict | None:
 
 
 def _claude(
-    cwd: str, prompt: str, model: str, system: str, session: str | None, mode: str
+    cwd: str,
+    prompt: str,
+    model: str,
+    system: str,
+    session: str | None,
+    mode: str,
+    new: str | None = None,
 ) -> tuple[str, str | None]:
-    """claude -p 한 번. (답, 대화 번호). 실패하면 RuntimeError.
+    """claude -p 한 번. (답, 대화 번호). 실패하면 RuntimeError. session 이 있으면 그 대화를 잇고,
+    없으면 new(미리 정한 번호)나 새 번호로 연다.
 
     질문은 표준 입력으로, 역할 지시문은 파일로 넘긴다 — 윈도우의 claude.cmd 는 인자 안의 줄바꿈
     뒤를 잘라 여러 줄 질문이 첫 줄만 갔다."""
@@ -430,6 +471,8 @@ def _claude(
         args += ["--allowedTools", "Bash"]  # 테스트 · 커밋 — 작업용 복사본 안에서만 돈다
     if session:
         args += ["--resume", session]
+    elif new:
+        args += ["--session-id", new]
     code, out, err = runner.run(args, cwd, prompt)
     s = out.find("{")
     try:
@@ -770,13 +813,15 @@ def code(meeting_id: str, instruction: str) -> None:
             if task
             else ""
         )
+        resume = m["sessions"].get("coder")
         text, session = _claude(
             job["path"],
             note + instruction,
             CLAUDE_MODELS["coder"],
             CODER_PROMPT,
-            m["sessions"].get("coder"),
+            resume,
             "acceptEdits",
+            None if resume else _coder_session(m),
         )
         _session(meeting_id, "coder", session)
         append(meeting_id, "coder", "report", text, branch=job["branch"])

@@ -1024,6 +1024,42 @@ def test_셸로_고친_파일은_명령_전후_git_상태로_잡고_직전은_�
     }
 
 
+def test_파일을_만들고_커밋까지_한_명령도_잡는다(env, capsys, doing):
+    """명령 뒤 git 상태가 깨끗해도, 그 명령이 만든 커밋이 바꾼 파일을 변경으로 적는다."""
+    repo = env["repo"]
+
+    def change_and_commit():
+        (repo / "src" / "a.py").write_text("a 고침", encoding="utf-8")
+        (repo / "notes.txt").write_text("새 파일", encoding="utf-8")
+        git("add", ".", cwd=repo)
+        git("commit", "-qm", "고치고 커밋", cwd=repo)
+
+    shell(repo, capsys, "printf x > notes.txt && git commit -am x", change_and_commit)
+    ops = {a["path"]: (a["op"], a["task"]) for a in acts(env)}
+    assert ops == {"src/a.py": ("modify", "T-5"), "notes.txt": ("create", "T-5")}
+    rows = {(r["path"], r["when"]): r for r in snaps(env)}
+    assert content(env, rows["src/a.py", "before"]["blob"]) == "a"  # 명령 전의 마지막 커밋
+    assert content(env, rows["src/a.py", "after"]["blob"]) == "a 고침"
+    assert rows["notes.txt", "before"]["blob"] is None
+
+
+def test_남의_커밋을_가져온_명령은_이_세션의_변경이_아니다(env, capsys, doing):
+    """checkout · pull 처럼 HEAD 가 움직여도 명령 전에 만들어진 커밋이면 적지 않는다."""
+    repo = env["repo"]
+    git("checkout", "-qb", "other", cwd=repo)
+    (repo / "src" / "a.py").write_text("다른 가지", encoding="utf-8")
+    git("commit", "-qam", "다른 가지", cwd=repo)
+    git("checkout", "-q", "-", cwd=repo)
+    time.sleep(snap.COMMIT_SLACK + 1)  # 그 커밋이 명령보다 확실히 앞서게
+    shell(
+        repo,
+        capsys,
+        "git merge --ff-only other",
+        lambda: git("merge", "-q", "--ff-only", "other", cwd=repo),
+    )
+    assert acts(env) == []
+
+
 def test_이미_고쳐져_있던_파일은_명령_직전에_떠_둔_내용이_직전이다(env, capsys, doing):
     repo = env["repo"]
     a = repo / "src" / "a.py"
