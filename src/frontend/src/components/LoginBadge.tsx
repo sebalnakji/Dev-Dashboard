@@ -8,14 +8,13 @@ const DAY_MS = 24 * 60 * 60 * 1000
 /** 남은 날이 이만큼 이하면 노란색으로 미리 알린다 */
 const WARN_DAYS = 3
 
-const WHY =
-  '대시보드가 켜는 세션은 이 PC 의 Claude CLI 로그인을 씁니다.\n' +
-  '로그인이 풀리면 세션은 켜져도 Claude 앱에는 연결되지 않습니다.'
 /** 마우스를 올리면 늘 보인다 — 아직 남아 있어도 미리 다시 로그인해 둘 수 있게 */
 const HOW = '로그인: 터미널에서 claude auth login'
 
 /**
  * 탭 줄 맨 오른쪽의 CLI 로그인 표시. 어느 탭에서든 늘 보인다.
+ * 대시보드가 켜는 세션은 이 PC 의 Claude CLI 로그인을 쓴다 — 풀리면 세션은 켜져도 Claude 앱에
+ * 연결되지 않는다. 마우스를 올리면 (점 · 글자 어디든) 만료 시각과 로그인 명령만 보인다.
  * 1분마다, 그리고 창으로 돌아올 때(터미널에서 로그인하고 온 직후) 다시 묻는다.
  */
 export function LoginBadge({ now }: { now: number }) {
@@ -42,7 +41,7 @@ export function LoginBadge({ now }: { now: number }) {
   if (status === undefined) return null
 
   if (status === null || status.loggedIn === null) {
-    return <Badge dot="bg-gray-600" text="text-gray-500" label="CLI 로그인 확인 못 함" title={`${WHY}\n${HOW}`} />
+    return <Badge dot="bg-gray-600" text="text-gray-500" label="CLI 로그인 확인 못 함" title={HOW} />
   }
   if (!status.loggedIn) {
     return (
@@ -50,21 +49,21 @@ export function LoginBadge({ now }: { now: number }) {
         dot="bg-danger"
         text="text-danger"
         label="CLI 로그인 풀림 — claude auth login"
-        title={`${WHY}\n${HOW}`}
+        title={HOW}
       />
     )
   }
 
   const ends = status.expiresAt ? Date.parse(status.expiresAt) : NaN
   const days = Number.isNaN(ends) ? null : Math.max(0, Math.floor((ends - now) / DAY_MS))
-  const until = Number.isNaN(ends) ? '' : `\n만료: ${new Date(ends).toLocaleString()}`
+  const until = Number.isNaN(ends) ? '' : `만료: ${new Date(ends).toLocaleString()}\n`
   const soon = days !== null && days <= WARN_DAYS
   return (
     <Badge
       dot={soon ? 'bg-amber-400' : 'bg-on'}
       text={soon ? 'text-amber-300' : 'text-gray-500'}
       label={days === null ? 'CLI 로그인' : `CLI 로그인 · ${days === 0 ? '오늘 만료' : `${days}일 남음`}`}
-      title={`${WHY}${until}\n${HOW}`}
+      title={`${until}${HOW}`}
     />
   )
 }
