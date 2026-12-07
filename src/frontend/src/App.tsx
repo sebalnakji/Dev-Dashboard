@@ -1,5 +1,6 @@
 import { useState } from 'react'
 
+import { LoginBadge } from './components/LoginBadge'
 import { goToGrid, goToProject, goToSplit, useHashRoute } from './hooks/useHashRoute'
 import { useMonitor } from './hooks/useMonitor'
 import { useNow } from './hooks/useNow'
@@ -66,6 +67,7 @@ export default function App() {
         <Tab active={onSplit} onClick={() => goToSplit(lastScreen())}>
           화면분할
         </Tab>
+        <LoginBadge now={now} />
       </nav>
 
       {projectKey !== undefined && (

@@ -13,6 +13,7 @@ import type {
   FileIndex,
   FoldersResponse,
   GitHistory,
+  LoginStatus,
   PcMemory,
   ProjectCandidate,
   ProjectRow,
@@ -94,6 +95,8 @@ export const fetchAbilities = () =>
   (abilities ??= getJson<PcAbilities>('/api/pc/abilities').catch(() => ({ terminal: true, pickFolder: true })))
 
 export const fetchCompat = () => getJson<CompatStatus>('/api/claude/compat')
+
+export const fetchLogin = () => getJson<LoginStatus>('/api/claude/login')
 
 export const addGroup = (name: string) => sendJson('POST', '/api/claude/groups', { name })
 

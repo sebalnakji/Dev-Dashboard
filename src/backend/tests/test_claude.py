@@ -181,6 +181,49 @@ def test_이어_열기는_전체_번호에_resume_만_붙인다(ran):
     assert ran[0]["args"] == ["--bg", "--resume", FIRST_A] and ran[0]["cwd"] == "C:/proj"
 
 
+def test_로그인_상태는_로그인_여부_방식_만료_시각만_추린다():
+    # 실제 출력에는 이메일 · 조직 같은 값도 있지만 화면에는 내보내지 않는다
+    out = json.dumps(
+        {
+            "loggedIn": True,
+            "authMethod": "claude.ai",
+            "loginExpiresAt": "2027-01-04T23:11:20.923Z",
+            "email": "someone@example.com",
+        }
+    )
+    assert agents.parse_login("경고 한 줄\n" + out) == {
+        "loggedIn": True,
+        "method": "claude.ai",
+        "expiresAt": "2027-01-04T23:11:20.923Z",
+    }
+
+
+def test_기간이_끝나_로그인이_풀리면_loggedIn_이_거짓():
+    out = '{"loggedIn": false, "authMethod": "none", "loginExpiresAt": null}'
+    assert agents.parse_login(out) == {"loggedIn": False, "method": "none", "expiresAt": None}
+
+
+def test_로그인_상태를_못_읽으면_알_수_없음():
+    unknown = {"loggedIn": None, "method": None, "expiresAt": None}
+    assert agents.parse_login("claude 를 실행하지 못했습니다") == unknown
+    assert agents.parse_login("{깨진 json}") == unknown
+    assert agents.parse_login('{"authMethod": "claude.ai"}') == unknown
+
+
+def test_로그인_상태는_auth_status_를_JSON_으로_묻는다(ran):
+    agents.login_status()
+    assert ran[0]["args"] == ["auth", "status", "--json"]
+
+
+def test_로그인_API_는_로그아웃도_200_으로_준다(monkeypatch):
+    # 로그아웃 상태에서 claude 가 0 이 아닌 코드로 끝나도 화면에는 '풀림'으로 보여야 한다
+    monkeypatch.setattr(agents, "_run", lambda *a, **k: (1, '{"loggedIn": false}'))
+    app = FastAPI()
+    app.include_router(claude_routes.router)
+    r = TestClient(app).get("/api/claude/login")
+    assert r.status_code == 200 and r.json()["loggedIn"] is False
+
+
 def test_마지막_대화_번호는_clear_뒤에_바뀌는_resumeSessionId_에서(tmp_path, monkeypatch):
     """/clear 하면 sessionId 는 처음 번호로 남고 resumeSessionId 만 새 번호가 된다."""
     monkeypatch.setattr(agents, "JOBS", tmp_path)

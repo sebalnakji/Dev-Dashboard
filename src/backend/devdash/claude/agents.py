@@ -153,6 +153,32 @@ def explain(returncode: int, output: str) -> str | None:
     return None
 
 
+def login_status() -> dict:
+    """이 PC 의 Claude CLI 로그인 (`claude auth status`).
+
+    대시보드가 띄우는 백그라운드 세션은 데스크톱 앱이 아니라 CLI 의 로그인을 쓴다. 이 로그인이
+    기간 만료로 풀리면 세션 프로세스는 떠도 원격 제어로 Claude 앱에 붙지 못해, 대시보드에선 켜져
+    있는데 앱 사이드바에선 연결 안 됨으로 보인다 (실제로 겪었다). 그래서 화면에 늘 보인다."""
+    return parse_login(_run(["auth", "status", "--json"], timeout=20)[1])
+
+
+def parse_login(output: str) -> dict:
+    """claude auth status 의 JSON 에서 화면에 보일 것만 추린다. 못 읽으면 loggedIn 이 None.
+    로그아웃 상태에서는 종료 코드가 0 이 아닐 수 있어 코드는 보지 않고 내용만 읽는다."""
+    s, e = output.find("{"), output.rfind("}")
+    try:
+        data = json.loads(output[s : e + 1]) if 0 <= s < e else None
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("loggedIn"), bool):
+        return {"loggedIn": None, "method": None, "expiresAt": None}
+    return {
+        "loggedIn": data["loggedIn"],
+        "method": data.get("authMethod") or None,
+        "expiresAt": data.get("loginExpiresAt") or None,
+    }
+
+
 def resume(cwd: str, conversation: str) -> str | None:
     """대화를 백그라운드로 이어 띄운다. 실패하면 이유를 돌려준다.
 

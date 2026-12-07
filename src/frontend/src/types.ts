@@ -188,6 +188,16 @@ export interface CompatStatus {
   unfinished?: string | null
 }
 
+/** 이 PC 의 Claude CLI 로그인 (claude auth status). 대시보드가 띄우는 세션은 이 로그인을 쓴다 */
+export interface LoginStatus {
+  /** null 이면 읽지 못했다 (claude 를 못 찾음 등) */
+  loggedIn: boolean | null
+  /** claude.ai · 로그아웃이면 none */
+  method: string | null
+  /** 로그인이 끝나는 시각 (ISO). 다시 로그인해야 하는 때 */
+  expiresAt: string | null
+}
+
 /** 새 세션의 폴더 후보. project 는 프로젝트 탭에 등록된 폴더 */
 export interface FolderChoice {
   path: string

@@ -114,6 +114,12 @@ def compat_status() -> dict:
     return compat.status()
 
 
+@router.get("/claude/login")
+def login_status() -> dict:
+    """이 PC 의 Claude CLI 로그인. 화면 맨 위 탭 줄 오른쪽에 늘 보인다 (agents.login_status)."""
+    return agents.login_status()
+
+
 # --- 세션 동작 ---
 
 
