@@ -486,3 +486,14 @@ def test_별도_프로세스의_종료_코드로_마치지_못함을_안다(monk
     monkeypatch.setattr(compat_auto.subprocess, "run", run)
     assert compat_auto.AutoCompat._run_check("2.0.1") == reason
     assert not compat.load_auto_error()  # 시작하지 못한 것은 아니다
+
+
+def test_all_목록의_대화형_행은_목록_번호가_없어도_된다():
+    """2.1.337 부터 --all 에도 터미널에서 연 세션이 온다 (목록 번호 · 상태 없이)."""
+    terminal = {"kind": "interactive", "sessionId": "x-1", "cwd": "C:/p", "pid": "1"}
+    assert compat.check_rows([], [bg(), terminal]) is None
+    assert "sessionId 가 없다" in compat.check_rows([], [{"kind": "interactive"}])
+    assert "목록 번호" in compat.check_rows([], [{**terminal, "id": "x"}])
+    assert "id, cwd, state 가 없다" in compat.check_rows(
+        [], [{"kind": "background", "sessionId": "y"}]
+    )

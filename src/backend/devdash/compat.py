@@ -83,27 +83,25 @@ BG_KEYS = ("id", "sessionId", "cwd", "kind", "state")
 
 
 def check_rows(live: object, every: object) -> str | None:
-    """1. `claude agents --json` · `--all --json` 의 모양."""
+    """1. `claude agents --json` · `--all --json` 의 모양.
+
+    대화형(터미널) 행은 목록 번호 · 상태가 없다 — 대시보드는 보기만 한다. 2.1.337 부터는 `--all`
+    에도 켜진 대화형 행이 온다 (그 전에는 `--json` 에만)."""
     if not isinstance(live, list) or not isinstance(every, list):
         return "목록이 JSON 배열이 아니다"
-    for r in every:
-        if not isinstance(r, dict):
-            return "--all 의 행이 객체가 아니다"
-        missing = [k for k in BG_KEYS if k not in r]
-        if missing:
-            return f"--all 행({r.get('id')})에 {', '.join(missing)} 가 없다"
-    for r in live:
-        if not isinstance(r, dict):
-            return "--json 의 행이 객체가 아니다"
-        if r.get("kind") == "interactive":
-            if r.get("id"):
-                return "대화형 행에 목록 번호(id)가 있다 — 보기만 하는 처리가 맞지 않는다"
-            if not r.get("sessionId"):
-                return "대화형 행에 sessionId 가 없다"
-            continue
-        missing = [k for k in BG_KEYS if k not in r]
-        if missing:
-            return f"--json 행({r.get('id')})에 {', '.join(missing)} 가 없다"
+    for name, rows in (("--all", every), ("--json", live)):
+        for r in rows:
+            if not isinstance(r, dict):
+                return f"{name} 의 행이 객체가 아니다"
+            if r.get("kind") == "interactive":
+                if r.get("id"):
+                    return "대화형 행에 목록 번호(id)가 있다 — 보기만 하는 처리가 맞지 않는다"
+                if not r.get("sessionId"):
+                    return f"{name} 의 대화형 행에 sessionId 가 없다"
+                continue
+            missing = [k for k in BG_KEYS if k not in r]
+            if missing:
+                return f"{name} 행({r.get('id')})에 {', '.join(missing)} 가 없다"
     return None
 
 
