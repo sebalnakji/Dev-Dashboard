@@ -49,6 +49,46 @@ def kill_tree(pid: int) -> None:
     psutil.wait_procs(procs, timeout=5)
 
 
+CLEAN_EXIT = sys.platform == "win32"
+"""세션을 '정상 종료(코드 0)' 로 끝낼 수 있는가 — 윈도우만 (TerminateProcess 의 종료 코드)."""
+
+
+def end_session(pid: int) -> None:
+    """Claude 세션 프로세스를 끝내고 그 하위(MCP 서버 · 셸 등)도 끊는다. 이미 없으면 그냥 끝난다.
+
+    윈도우에서는 세션 프로세스를 **종료 코드 0** 으로 끝낸다. 그냥 끊으면(종료 코드가 0 이 아님)
+    Claude 관리자는 관리자 기록의 상태가 '쉬는 중(done)' 이 아니면 하던 일이 끊긴 것으로 보고
+    10초쯤 뒤 다시 띄운다 — 답을 기다리는(blocked) 세션 · 대화가 없는 세션은 [해제] 가 안 됐다.
+    종료 코드 0 이면 정리(settled done)하고 다시 띄우지 않으며 기록(blocked · needs)도 그대로다.
+    이어 열면 같은 목록 번호로 돌아온다 (2.1.332 · 2.1.337 시험 세션으로 확인).
+    세션을 먼저 끝내고 하위를 끊는다 — 하위가 먼저 죽으면 세션이 그 소식에 반응할 수 있다.
+    다른 OS 는 kill_tree 그대로다."""
+    if not CLEAN_EXIT:
+        kill_tree(pid)
+        return
+    import ctypes
+
+    try:
+        proc = psutil.Process(pid)
+        kids = proc.children(recursive=True)
+    except psutil.Error:
+        return
+    kernel = ctypes.windll.kernel32
+    handle = kernel.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
+    if handle:
+        try:
+            kernel.TerminateProcess(handle, 0)
+        finally:
+            kernel.CloseHandle(handle)
+    else:  # 열지 못하면(권한 · 그새 끝남) 예전처럼 끊는다
+        with contextlib.suppress(psutil.Error):
+            proc.kill()
+    for kid in kids:
+        with contextlib.suppress(psutil.Error):
+            kid.kill()
+    psutil.wait_procs([proc, *kids], timeout=5)
+
+
 def run_bounded(
     args: list[str],
     *,

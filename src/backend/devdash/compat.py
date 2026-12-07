@@ -575,12 +575,12 @@ class Runner:
             time.sleep(step)
 
     def kill(self, sid: str) -> bool:
-        """[해제]처럼 프로세스 트리를 끊고, 목록 · 관리자 명단에서 빠질 때까지 기다린다."""
-        from devdash.local import kill_tree
+        """[해제]처럼 세션을 끝내고(local.end_session), 목록 · 명단에서 빠질 때까지 기다린다."""
+        from devdash.local import end_session
 
         r = self.row(sid)
         if r and r.get("pid"):
-            kill_tree(r["pid"])
+            end_session(r["pid"])
         gone = self.wait(lambda: not (self.row(sid) or {}).get("pid"), 20)
         # 명단은 목록 번호로 본다 (agents.in_roster)
         released = self.wait(lambda: not agents.in_roster(sid), 30)

@@ -25,7 +25,7 @@ from pathlib import Path
 
 from devdash.claude import agents, chat, registry
 from devdash.home import sessions_path
-from devdash.local import kill_tree, open_terminal
+from devdash.local import CLEAN_EXIT, end_session, open_terminal
 
 OP_TIMEOUT = 40
 """초. 연결/해제가 이 안에 반영되지 않으면 '바뀌는 중' 표시를 푼다."""
@@ -406,6 +406,8 @@ class SessionService:
         """대화가 한 번도 없는 세션인가 — 관리자 기록은 '일하는 중'인데 실제로는 쉬는 중.
         끊으면 Claude 가 15초 안에 다시 띄우고, 꺼져 보이는 사이 이어 열면 복사본이 생긴다
         (agents.job_state). 진짜로 일하는 중인 세션은 해제를 따로 거절한다."""
+        if CLEAN_EXIT:  # 종료 코드 0 으로 끝내면 다시 띄우지 않는다 (local.end_session)
+            return False
         return agents.job_state(row["id"]) == "working" and row.get("state") != "working"
 
     def start(self, row: dict) -> Result:
@@ -451,7 +453,7 @@ class SessionService:
         self._ops[row["id"]] = ("stop", time.time())
         # claude stop 대신 프로세스를 끊는다. stop 은 세션을 '사용자가 끔'으로 기록해 Claude 앱
         # 목록에서 사라지게 하고, 끊으면 재부팅 때처럼 '연결 끊김'으로 남는다.
-        kill_tree(row["pid"])
+        end_session(row["pid"])
 
         # 관리자 명단에서 빠질 때(약 5초)까지 '해제 중'을 유지한 뒤 푼다
         def finish() -> None:
@@ -508,7 +510,7 @@ class SessionService:
         conversation = self.conversation(row)
         flags = agents.respawn_flags(sid)
         if row.get("pid"):
-            kill_tree(row["pid"])
+            end_session(row["pid"])
             agents.wait_roster_clear(row["id"], limit=OP_TIMEOUT)
         # 복원 정보를 먼저 적는다 — 지운 뒤에 적다가 실패하면 목록에서는 빠졌는데 복원할 길이 없었다
         with registry.editing(self.path) as data:
@@ -562,7 +564,7 @@ class SessionService:
         refused = []
         for old in olds:
             if pid := (listed.get(old) or {}).get("pid"):
-                kill_tree(pid)
+                end_session(pid)
             try:
                 err = agents.remove(old)
             except Exception as exc:

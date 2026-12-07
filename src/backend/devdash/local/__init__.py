@@ -9,7 +9,14 @@ from __future__ import annotations
 
 import sys
 
-from devdash.local.system import app_memory, kill_tree, memory_status, run_bounded
+from devdash.local.system import (
+    CLEAN_EXIT,
+    app_memory,
+    end_session,
+    kill_tree,
+    memory_status,
+    run_bounded,
+)
 
 if sys.platform == "win32":
     from devdash.local.windows import open_terminal, pick_folder
@@ -27,7 +34,9 @@ ABILITIES = {"terminal": sys.platform == "win32", "pickFolder": sys.platform == 
 
 __all__ = [
     "ABILITIES",
+    "CLEAN_EXIT",
     "app_memory",
+    "end_session",
     "kill_tree",
     "memory_status",
     "open_terminal",

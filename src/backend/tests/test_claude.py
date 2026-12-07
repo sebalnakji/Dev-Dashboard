@@ -348,7 +348,7 @@ def svc(tmp_path, monkeypatch):
     monkeypatch.setattr(agents, "first_conversation", lambda sid: None, raising=False)
     monkeypatch.setattr(agents, "job_state", lambda sid: None)
     monkeypatch.setattr(agents, "respawn_flags", lambda sid: [])
-    monkeypatch.setattr(service, "kill_tree", lambda pid: calls.append(("kill", pid)))
+    monkeypatch.setattr(service, "end_session", lambda pid: calls.append(("kill", pid)))
     monkeypatch.setattr(
         service, "open_terminal", lambda cwd, title, args: calls.append(("term", args))
     )
@@ -430,7 +430,9 @@ def test_꺼진_세션의_대화는_관리자가_기억하는_마지막_번호�
 
 
 def test_대화가_없는_세션은_해제_연결_이어_열기를_막는다(svc, monkeypatch):
-    """관리자 기록이 계속 working 이라, 끊으면 Claude 가 다시 띄우고 그 사이 이어 열면 복사본이 생긴다."""
+    """관리자 기록이 계속 working 이라, 끊으면 Claude 가 다시 띄우고 그 사이 이어 열면 복사본이 생긴다.
+    종료 코드 0 으로 끝낼 수 없는 OS(윈도우가 아닌 곳)에서만 그렇다."""
+    monkeypatch.setattr(service, "CLEAN_EXIT", False)
     monkeypatch.setattr(agents, "job_state", lambda sid: "working")
     svc.live.append(bg(ID_A, FIRST_A, "alpha", svc.cwd, pid=9, state="blocked", status="idle"))
     assert "대화가 없는" in svc.stop(svc.entry(ID_A))
@@ -1093,3 +1095,48 @@ def test_해제_삭제_연결은_목록_번호로_명단을_기다린다(cleared
     cleared.stop(cleared.entry(ID_A))
     run_background(cleared)
     assert cleared.waited == [ID_A]
+
+
+# --- 세션은 종료 코드 0 으로 끝낸다 (윈도우: 답을 기다리는 세션도 다시 켜지지 않게) ---
+
+
+@pytest.mark.parametrize("activity", ["blocked", "done"])
+def test_답을_기다리는_세션과_대화_없는_세션도_해제한다(svc, monkeypatch, activity):
+    """종료 코드 0 으로 끝내면 관리자가 다시 띄우지 않는다 — 막지 않고 끈다 (2.1.337 확인)."""
+    monkeypatch.setattr(service, "CLEAN_EXIT", True)
+    monkeypatch.setattr(
+        agents, "job_state", lambda sid: "working" if activity == "done" else "blocked"
+    )
+    svc.live.append(bg(ID_A, FIRST_A, "alpha", svc.cwd, pid=9, state=activity, status="idle"))
+    assert svc.stop(svc.entry(ID_A)) is None
+    assert ("kill", 9) in svc.calls
+    assert svc.start(svc.entry(ID_B)) is None  # 대화 없는 세션도 이어 열 수 있다
+
+
+CHILD = """
+import subprocess, sys, time
+kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+print(kid.pid, flush=True)
+time.sleep(60)
+"""
+
+
+def test_세션은_종료_코드_0_으로_끝나고_하위도_끊긴다():
+    """윈도우에서 종료 코드가 0 이 아니면 Claude 관리자가 하던 일이 끊긴 것으로 보고 다시 띄운다."""
+    import subprocess
+    import sys
+
+    import psutil
+
+    from devdash.local import CLEAN_EXIT, end_session
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", CHILD], stdout=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL
+    )
+    kid = int(proc.stdout.readline())
+    end_session(proc.pid)
+    code = proc.wait(timeout=10)
+    assert not psutil.pid_exists(kid) or psutil.Process(kid).status() == psutil.STATUS_ZOMBIE
+    if CLEAN_EXIT:
+        assert code == 0
+    end_session(proc.pid)  # 이미 없어도 조용히 끝난다
