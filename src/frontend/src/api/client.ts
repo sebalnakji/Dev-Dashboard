@@ -231,11 +231,20 @@ const meeting = (id: string) => `/api/collab/${encodeURIComponent(id)}`
 export const fetchMeetings = () => getJson<CollabMeetingRow[]>('/api/collab')
 export const fetchMeeting = (id: string) => getJson<CollabView>(meeting(id))
 /** 등록된 프로젝트(project) 또는 아무 폴더(root) */
-export const createMeeting = (name: string, where: { project: string } | { root: string }) =>
-  send<CollabView>('POST', '/api/collab', { name, ...where })
+export const createMeeting = (
+  name: string,
+  where: { project: string } | { root: string },
+  task?: string,
+) => send<CollabView>('POST', '/api/collab', { name, ...where, task })
 export const patchMeeting = (id: string, change: { name?: string; codexModel?: string }) =>
   send<CollabView>('PATCH', meeting(id), change)
 export const deleteMeeting = (id: string) => send<{ ok?: true }>('DELETE', meeting(id))
 /** chat · opinions · code: 글을 보낸다. merge · discard · stop: 글 없이 */
-export const collabAct = (id: string, act: 'chat' | 'opinions' | 'code' | 'merge' | 'discard' | 'stop', text?: string) =>
+export const collabAct = (
+  id: string,
+  act: 'chat' | 'opinions' | 'code' | 'merge' | 'discard' | 'stop' | 'close' | 'reopen',
+  text?: string,
+) =>
   send<CollabView>('POST', `${meeting(id)}/${act}`, text == null ? undefined : { text })
+export const manageMeeting = (id: string, action: 'reset' | 'compact', role: string) =>
+  send<CollabView>('POST', `${meeting(id)}/manage`, { action, role })

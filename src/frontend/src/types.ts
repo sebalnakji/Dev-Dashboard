@@ -506,6 +506,9 @@ export interface CollabMeetingRow {
   project: string
   projectName: string
   busy: CollabRole[]
+  /** 회의가 맡은 할 일 번호 */
+  task: number | null
+  closed: boolean
 }
 export interface CollabMeeting {
   id: string
@@ -516,6 +519,10 @@ export interface CollabMeeting {
   codexModel: string
   /** 코더가 일하는 가지 (합치거나 버리기 전까지) */
   job: { branch: string; path: string; base: string } | null
+  /** 회의 하나 = 프로젝트의 할 일 하나 */
+  task: { number: number; file: string } | null
+  /** [끝내기] 로 할 일을 완료로 닫았다 */
+  closed?: boolean
 }
 /** 회의 기록 한 줄 */
 export interface CollabEntry {
@@ -525,14 +532,25 @@ export interface CollabEntry {
   /** chat · reply · summary · review · opinion_request · opinion · code_request · report · branch · merge · discard · error */
   kind: string
   text: string
-  /** 컨트롤러가 낸 질문안 · 작업 지시 */
-  actions?: { opinion?: string; code?: string }
+  /** 컨트롤러가 낸 질문안 · 작업 지시 · 관리(새로 시작 · 압축) */
+  actions?: { opinion?: string; code?: string; manage?: CollabManage[] }
   /** 의견이 답한 질문 (opinion_request 의 id) */
   request?: string
   model?: string
+}
+export interface CollabManage {
+  action: 'reset' | 'compact'
+  role: CollabRole
+}
+/** 역할의 컨텍스트. 압축 횟수를 모르면(Codex) null */
+export interface CollabContext {
+  tokens: number | null
+  compactions: number | null
 }
 export interface CollabView {
   meeting: CollabMeeting
   log: CollabEntry[]
   busy: CollabRole[]
+  /** 아직 대화가 없는 역할은 null */
+  context: Record<CollabRole, CollabContext | null>
 }

@@ -46,6 +46,8 @@ def list_meetings() -> list[dict]:
                 "projectName": (info or {}).get("name")
                 or os.path.basename(m["root"].rstrip("/\\")),
                 "busy": collab.runner.busy(m["id"]),
+                "task": (m.get("task") or {}).get("number"),
+                "closed": bool(m.get("closed")),
             }
         )
     return out
@@ -56,7 +58,10 @@ class CreateBody(BaseModel):
     project: str | None = None
     """등록된 프로젝트 키. 없으면 root 로."""
     root: str | None = None
-    """아무 폴더 (폴더 고르기 창 · 직접 적기). 등록된 프로젝트의 폴더면 그 프로젝트로 묶는다."""
+    """아무 폴더 (폴더 고르기 창 · 직접 적기). 등록되지 않았으면 그 자리에서 프로젝트로 등록한다 —
+    회의는 프로젝트의 할 일이라 프로젝트가 있어야 한다."""
+    task: str | None = None
+    """이어받을 할 일 파일 (아무도 잡지 않은 todo). 없으면 새로 만든다."""
 
 
 def _registered(folder: str) -> str | None:
@@ -82,10 +87,14 @@ def create(body: CreateBody) -> JSONResponse:
         if not root or not os.path.isabs(root) or not os.path.isdir(root):
             return JSONResponse({"error": "있는 폴더의 전체 경로를 골라 주세요"}, status_code=409)
         root = os.path.normpath(root)
-        key = _registered(root) or ""
-        if key:
-            root = records.project(key)["root"]
-    return _answer(None, lambda: collab.create(body.name, key, root))
+        key = _registered(records.store.main_path(root)) or _registered(root)
+        if not key:  # 프로젝트 추가와 같다 (작업용 복사본 · 하위 폴더는 원래 저장소로)
+            try:
+                key = records.add_project(root)["key"]
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=409)
+        root = records.project(key)["root"]
+    return _answer(None, lambda: collab.create(body.name, key, root, body.task))
 
 
 @router.get("/{meeting_id}")
@@ -147,6 +156,28 @@ def merge(meeting_id: str) -> JSONResponse:
 @router.post("/{meeting_id}/discard")
 def discard(meeting_id: str) -> JSONResponse:
     return _answer(meeting_id, lambda: collab.discard(meeting_id))
+
+
+class ManageBody(BaseModel):
+    action: str
+    role: str
+
+
+@router.post("/{meeting_id}/manage")
+def manage(meeting_id: str, body: ManageBody) -> JSONResponse:
+    """관리 카드 [실행]: 새로 시작(reset) · 압축(compact)."""
+    return _answer(meeting_id, lambda: collab.manage(meeting_id, body.action, body.role))
+
+
+@router.post("/{meeting_id}/close")
+def close(meeting_id: str) -> JSONResponse:
+    """[끝내기]: 할 일을 완료로."""
+    return _answer(meeting_id, lambda: collab.close(meeting_id))
+
+
+@router.post("/{meeting_id}/reopen")
+def reopen(meeting_id: str) -> JSONResponse:
+    return _answer(meeting_id, lambda: collab.reopen(meeting_id))
 
 
 @router.post("/{meeting_id}/stop")

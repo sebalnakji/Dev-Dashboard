@@ -75,6 +75,14 @@ CONTROLLER_PROMPT = """너는 협업 회의의 컨트롤러다. 한국어로 답
 4. 블록은 제안일 뿐이다. 사용자가 고치거나 버릴 수 있고, 눌러야 보내진다.
 5. 두 의견이 오면 같은 점 · 다른 점 · 네 추천과 까닭으로 짧게 정리한다.
 6. 코더의 결과(커밋과 바뀐 코드)가 오면 검토한다: 지시를 지켰나, 문제 · 위험, 합쳐도 되는가.
+7. 이 회의는 프로젝트의 할 일 하나다. 사용자 메시지 끝의 [할 일] · [컨텍스트] 줄이 할 일 번호와
+   역할마다 컨텍스트가 찬 정도 · 압축 횟수를 알려 준다. 사용자가 관리를 말하거나 어느 역할이
+   80% 를 넘으면 답 끝에 관리 블록을 낸다. 한 줄에 하나, '새로 시작: 역할' 또는 '압축: 역할'.
+   역할은 컨트롤러 · Fable · Codex · 코더. Codex 는 새로 시작만 된다. 새로 시작하면 그 역할은
+   지금까지의 대화를 잊는다 (회의 기록은 남는다).
+```관리
+압축: Fable
+```
 """
 
 OPINION_PROMPT = """너는 협업 회의에서 의견을 내는 역할이다. 한국어로 답한다.
@@ -86,9 +94,21 @@ CODER_PROMPT = """너는 협업 회의의 코더다. 한국어로 보고한다.
 지금 폴더는 이 일만을 위해 만든 git 가지(작업용 복사본)이다.
 받은 지시대로 고치고, 지시에 적힌 테스트를 돌리고, 끝나면 한 커밋으로 남긴다
 (커밋 메시지는 무엇을 왜 바꿨는지 한국어로). 지시 밖의 일은 하지 않는다. 막히면 멈추고 까닭을
-보고한다. 마지막 답에는 바꾼 것 · 테스트 결과 · 남은 걱정을 적는다."""
+보고한다. 마지막 답에는 바꾼 것 · 테스트 결과 · 남은 걱정을 적는다.
+할 일 기록 파일(T-번호-….md)은 대시보드가 관리하므로 만들거나 고치지 않는다."""
 
-_BLOCK = re.compile(r"```(의견요청|작업지시)\s*\n(.*?)```", re.S)
+_BLOCK = re.compile(r"```(의견요청|작업지시|관리)\s*\n(.*?)```", re.S)
+_ROLE_NAMES = {
+    "컨트롤러": "controller",
+    "controller": "controller",
+    "fable": "fable",
+    "claude fable": "fable",
+    "codex": "codex",
+    "코덱스": "codex",
+    "코더": "coder",
+    "coder": "coder",
+}
+_MANAGE = {"새로 시작": "reset", "압축": "compact"}
 
 
 # --- 저장 ---------------------------------------------------------------------
@@ -165,13 +185,17 @@ def _name(name: object) -> str:
     return name
 
 
-def create(name: object, project_key: str, root: str) -> dict:
+def create(name: object, project_key: str, root: str, task_file: str | None = None) -> dict:
+    """회의를 연다. 회의 하나 = 프로젝트의 할 일 하나: task_file(아무도 잡지 않은 할 일)을
+    이어받거나, 없으면 그 프로젝트의 할 일 목록에 새로 만든다 (다른 세션과 같은 목록)."""
+    clean = _name(name)
     meeting_id = uuid.uuid4().hex[:8]
+    task = _open_task(project_key, clean, task_file)
     d = _dir(meeting_id)
     d.mkdir(parents=True)
     data = {
         "id": meeting_id,
-        "name": _name(name),
+        "name": clean,
         "project": project_key,
         "root": root,
         "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -179,9 +203,137 @@ def create(name: object, project_key: str, root: str) -> dict:
         "sessions": {},
         "job": None,
         "jobs": 0,
+        "task": task,
+        "closed": False,
     }
     _write_json(d / "meeting.json", data)
     return data
+
+
+def _tasks_dir(project_key: str) -> Path:
+    from devdash import records
+
+    folder = records.store.project_dir(project_key) / "tasks"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _session_name(name: str) -> str:
+    return f"모델협업 · {name}"
+
+
+def _open_task(project_key: str, name: str, task_file: str | None) -> dict:
+    """회의의 할 일: 고른 할 일(todo)을 진행 중으로 잡거나, 다음 번호로 새로 만든다.
+    번호는 할 일 기록 규칙대로 가장 큰 번호 + 1, 그 번호가 이미 있으면 다음 번호."""
+    from devdash import records
+
+    folder = _tasks_dir(project_key)
+    if task_file:
+        path = folder / Path(task_file).name
+        m = records.tasks.FILE_NAME.match(path.name)
+        if not m or not path.is_file():
+            raise ValueError("고른 할 일이 없습니다")
+        text = path.read_text(encoding="utf-8")
+        if records.tasks.read_meta(path).get("status") != "todo":
+            raise ValueError("아직 아무도 잡지 않은 할 일(todo)만 이어받을 수 있습니다")
+        text = records.tasks.set_meta(text, "status", "doing")
+        text = records.tasks.set_meta(text, "session", _session_name(name))
+        path.write_text(text, encoding="utf-8", newline="")
+        return {"number": int(m.group(1)), "file": path.name}
+    numbers = [
+        int(m.group(1))
+        for p in folder.glob("T-*.md")
+        if (m := records.tasks.FILE_NAME.match(p.name))
+    ]
+    n = max(numbers, default=0) + 1
+    slug = re.sub(r"[\\/:*?\"<>|\s]+", "-", name).strip("-")[:40] or "모델협업"
+    meta = f"status: doing\nsession: {_session_name(name)}\ncreated: {time.strftime('%Y-%m-%d')}"
+    while True:
+        # 다른 세션이 같은 번호를 막 만들었을 수 있다 — 그 번호로 시작하는 파일이 있으면 다음 번호
+        if not any(folder.glob(f"T-{n}-*.md")):
+            body = (
+                f"---\n{meta}\n---\n\n# T-{n} {name}\n\n## 목표\n\n"
+                f"모델협업 회의 '{name}' 에서 정하고 고친다.\n\n## 한 일\n\n## 남은 일\n"
+            )
+            try:
+                with (folder / f"T-{n}-{slug}.md").open("x", encoding="utf-8", newline="") as f:
+                    f.write(body)
+                return {"number": n, "file": f"T-{n}-{slug}.md"}
+            except FileExistsError:
+                pass
+        n += 1
+
+
+def _task_path(m: dict) -> Path | None:
+    task = m.get("task")
+    if not task or not m.get("project"):
+        return None
+    path = _tasks_dir(m["project"]) / task["file"]
+    return path if path.is_file() else None
+
+
+def _task_set(m: dict, **values: str) -> None:
+    from devdash import records
+
+    path = _task_path(m)
+    if path:
+        text = path.read_text(encoding="utf-8")
+        for key, value in values.items():
+            text = records.tasks.set_meta(text, key, value)
+        path.write_text(text, encoding="utf-8", newline="")
+
+
+def _task_done(m: dict, line: str) -> None:
+    """할 일의 '## 한 일' 맨 위에 한 줄 (그날 날짜)."""
+    path = _task_path(m)
+    if not path:
+        return
+    text = path.read_text(encoding="utf-8")
+    entry = f"- {time.strftime('%Y-%m-%d')} {line}\n"
+    head = re.search(r"^## 한 일[ \t]*\r?\n(?:[ \t]*\r?\n)?", text, re.M)
+    if head:
+        text = text[: head.end()] + entry + text[head.end() :]
+    else:
+        text = text.rstrip("\n") + f"\n\n## 한 일\n\n{entry}"
+    path.write_text(text, encoding="utf-8", newline="")
+
+
+def close(meeting_id: str) -> dict:
+    """[끝내기]: 할 일을 완료로 닫는다. '한 일' 이 비어 있으면 한 줄 남기고 닫는다 (규칙상 빈 채로는
+    완료가 안 된다). 코더의 가지가 남아 있거나 돌고 있는 역할이 있으면 닫지 않는다."""
+    from devdash import records
+
+    m = load(meeting_id)
+    if m.get("job"):
+        raise ValueError("코더의 가지가 남아 있습니다. 먼저 합치거나 버려 주세요")
+    if runner.busy(meeting_id):
+        raise ValueError("돌고 있는 역할이 있습니다. 끝난 뒤 닫아 주세요")
+    path = _task_path(m)
+    if path:
+        data = records.tasks.parse(path.read_text(encoding="utf-8"))
+        if not records.tasks.is_filled(data["sections"].get("한 일")):
+            _task_done(m, f"모델협업 회의를 끝냄: '{m['name']}' (합친 변경 없음)")
+        _task_set(m, status="done")
+    append(
+        meeting_id,
+        "system",
+        "close",
+        "회의를 끝냈습니다" + (f" (T-{m['task']['number']} 완료)" if path else ""),
+    )
+    return _edit(meeting_id, lambda x: x.update(closed=True))
+
+
+def reopen(meeting_id: str) -> dict:
+    """[다시 열기]: 할 일을 다시 진행 중으로."""
+    m = load(meeting_id)
+    _task_set(m, status="doing", session=_session_name(m["name"]))
+    append(meeting_id, "system", "reopen", "회의를 다시 열었습니다")
+    return _edit(meeting_id, lambda x: x.update(closed=False))
+
+
+def _open_only(m: dict) -> None:
+    if m.get("closed"):
+        raise ValueError("끝난 회의입니다. 다시 열어 주세요")
 
 
 def rename(meeting_id: str, name: object) -> dict:
@@ -202,6 +354,8 @@ def remove(meeting_id: str) -> None:
         raise ValueError("코더의 가지가 남아 있습니다. 먼저 합치거나 버려 주세요")
     if runner.busy(meeting_id):
         raise ValueError("돌고 있는 역할이 있습니다. 끝난 뒤 지워 주세요")
+    if not m.get("closed"):  # 진행 중이던 할 일은 놓아준다 (다른 세션이 이어받을 수 있게)
+        _task_set(m, status="todo", session="")
     shutil.rmtree(_dir(meeting_id))
 
 
@@ -236,12 +390,27 @@ def log(meeting_id: str) -> list[dict]:
     return out
 
 
-def actions(text: str) -> tuple[str, dict[str, str]]:
-    """컨트롤러 답에서 질문안 · 작업 지시 블록을 떼어 낸다. (남은 글, {"opinion"?, "code"?})."""
-    found: dict[str, str] = {}
+def actions(text: str) -> tuple[str, dict]:
+    """컨트롤러 답에서 질문안 · 작업 지시 · 관리 블록을 떼어 낸다.
+    (남은 글, {"opinion"?: 글, "code"?: 글, "manage"?: [{"action", "role"}]})."""
+    found: dict = {}
     for kind, body in _BLOCK.findall(text or ""):
-        found["opinion" if kind == "의견요청" else "code"] = body.strip()
+        if kind == "관리":
+            items = [x for x in map(_manage_line, body.splitlines()) if x]
+            if items:
+                found["manage"] = items
+        else:
+            found["opinion" if kind == "의견요청" else "code"] = body.strip()
     return _BLOCK.sub("", text or "").strip(), found
+
+
+def _manage_line(line: str) -> dict | None:
+    """'압축: Fable' → {"action": "compact", "role": "fable"}. 알아볼 수 없으면 None."""
+    action, sep, role = line.strip().lstrip("-• ").partition(":")
+    action, role = _MANAGE.get(action.strip()), _ROLE_NAMES.get(role.strip().lower())
+    if not sep or not action or not role or (role == "codex" and action == "compact"):
+        return None
+    return {"action": action, "role": role}
 
 
 # --- 부르기 ------------------------------------------------------------------
@@ -275,8 +444,11 @@ def _claude(
     return str(data.get("result") or ""), data.get("session_id") or session
 
 
-def _codex(cwd: str, prompt: str, model: str, thread: str | None) -> tuple[str, str | None]:
-    """codex exec 한 번 (읽기 전용). (마지막 답, thread 번호). 실패하면 RuntimeError."""
+def _codex(
+    cwd: str, prompt: str, model: str, thread: str | None
+) -> tuple[str, str | None, int | None]:
+    """codex exec 한 번 (읽기 전용). (마지막 답, thread 번호, 마지막 차례의 입력 토큰 — 컨텍스트가
+    찬 정도). 실패하면 RuntimeError."""
     exe = shutil.which("codex") or "codex"
     effort = ["-c", f'model_reasoning_effort="{EFFORT}"']
     if thread:
@@ -288,7 +460,7 @@ def _codex(cwd: str, prompt: str, model: str, thread: str | None) -> tuple[str, 
     code, out, err = runner.run(
         args, cwd, prompt
     )  # '-': 질문은 표준 입력으로 (claude 와 같은 까닭)
-    answer, failed = "", None
+    answer, failed, tokens = "", None, None
     for line in out.splitlines():
         try:
             e = json.loads(line)
@@ -305,11 +477,13 @@ def _codex(cwd: str, prompt: str, model: str, thread: str | None) -> tuple[str, 
             answer = e["item"].get("text") or answer
         elif e.get("type") == "turn.failed":
             failed = _codex_error(e.get("error"))
+        elif e.get("type") == "turn.completed":
+            tokens = (e.get("usage") or {}).get("input_tokens") or tokens
     if failed or not answer:
         raise RuntimeError(
             failed or (err.strip().splitlines() or [f"codex 가 실패했습니다 (코드 {code})"])[-1]
         )
-    return answer, thread
+    return answer, thread, tokens
 
 
 def _prompt_file(text: str) -> Path:
@@ -434,11 +608,43 @@ def _session(meeting_id: str, role: str, value: str | None) -> None:
         _edit(meeting_id, lambda m: m["sessions"].__setitem__(role, value))
 
 
+def contexts(m: dict) -> dict[str, dict | None]:
+    """역할마다 컨텍스트 {tokens, compactions}. 아직 대화가 없으면 None.
+    Claude 세 역할은 대화 기록에서, Codex 는 마지막 차례의 입력 토큰 (압축 횟수는 모른다)."""
+    from devdash.claude import chat as chat_log
+
+    out: dict[str, dict | None] = {}
+    for role in ("controller", "fable", "coder"):
+        session = m["sessions"].get(role)
+        ctx = chat_log.context(session) if session else None
+        out[role] = (
+            {"tokens": ctx.get("tokens"), "compactions": ctx.get("compactions", 0)} if ctx else None
+        )
+    tokens = m.get("codexTokens")
+    out["codex"] = {"tokens": tokens, "compactions": None} if m["sessions"].get("codex") else None
+    return out
+
+
+def _footer(m: dict) -> str:
+    """컨트롤러에게 매번 붙이는 할 일 · 컨텍스트 줄 (관리 블록을 언제 낼지 판단하게)."""
+    parts = []
+    for role, ctx in contexts(m).items():
+        if not ctx or ctx.get("tokens") is None:
+            parts.append(f"{LABEL[role]} 대화 없음")
+            continue
+        percent = round(ctx["tokens"] / 1_000_000 * 100)
+        comp = "" if ctx.get("compactions") is None else f" · 압축 {ctx['compactions']}"
+        parts.append(f"{LABEL[role]} {percent}%{comp}")
+    task = m.get("task")
+    head = f"[할 일] T-{task['number']}\n" if task else ""
+    return f"\n\n---\n{head}[컨텍스트] " + " / ".join(parts)
+
+
 def _controller_turn(meeting_id: str, prompt: str, kind: str = "reply") -> None:
     m = load(meeting_id)
     text, session = _claude(
         m["root"],
-        prompt,
+        prompt + _footer(m),
         CLAUDE_MODELS["controller"],
         CONTROLLER_PROMPT,
         m["sessions"].get("controller"),
@@ -453,7 +659,7 @@ def chat(meeting_id: str, text: str) -> None:
     """사용자 → 컨트롤러."""
     if not text or not text.strip():
         raise ValueError("보낼 글을 적어 주세요")
-    load(meeting_id)
+    _open_only(load(meeting_id))
     append(meeting_id, "user", "chat", text.strip())
     runner.start(meeting_id, "controller", lambda: _controller_turn(meeting_id, text.strip()))
 
@@ -462,6 +668,7 @@ def ask_opinions(meeting_id: str, question: str) -> None:
     """[의견 받기]: 같은 질문을 Fable 과 Codex 에게. 둘 다 오면 컨트롤러가 정리한다."""
     if not question or not question.strip():
         raise ValueError("질문을 적어 주세요")
+    _open_only(load(meeting_id))
     if {"fable", "codex"} & set(runner.busy(meeting_id)):
         raise ValueError("의견을 받는 중입니다. 끝난 뒤 다시 보내 주세요")
     question = question.strip()
@@ -505,11 +712,15 @@ def ask_opinions(meeting_id: str, question: str) -> None:
         first = not m["sessions"].get("codex")
         prompt = f"{OPINION_PROMPT}\n\n[질문]\n{question}" if first else question
         try:
-            text, thread = _codex(m["root"], prompt, m["codexModel"], m["sessions"].get("codex"))
+            text, thread, tokens = _codex(
+                m["root"], prompt, m["codexModel"], m["sessions"].get("codex")
+            )
         except Exception as exc:
             finished("codex", f"(답하지 못함: {exc})")
             raise
         _session(meeting_id, "codex", thread)
+        if tokens:
+            _edit(meeting_id, lambda x: x.update(codexTokens=tokens))
         append(meeting_id, "codex", "opinion", text, request=request["id"], model=m["codexModel"])
         finished("codex", text)
 
@@ -530,6 +741,7 @@ def code(meeting_id: str, instruction: str) -> None:
     if not instruction or not instruction.strip():
         raise ValueError("작업 지시를 적어 주세요")
     m = load(meeting_id)
+    _open_only(m)
     if not _is_git(m["root"]):
         raise ValueError("git 저장소가 아닌 프로젝트라 코딩을 맡길 수 없습니다")
     instruction = instruction.strip()
@@ -551,9 +763,16 @@ def code(meeting_id: str, instruction: str) -> None:
             _edit(meeting_id, lambda x: x["sessions"].pop("coder", None))
             append(meeting_id, "system", "branch", f"코더용 가지 {branch} 를 만들었습니다", **job)
         m = load(meeting_id)
+        task = m.get("task")
+        ref = f"T-{task['number']}" if task else ""
+        note = (
+            f"[할 일] 이 일은 할 일 {ref} 다. 커밋 메시지 첫 줄 끝에 [{ref}] 를 붙인다.\n\n"
+            if task
+            else ""
+        )
         text, session = _claude(
             job["path"],
-            instruction,
+            note + instruction,
             CLAUDE_MODELS["coder"],
             CODER_PROMPT,
             m["sessions"].get("coder"),
@@ -616,9 +835,12 @@ def merge(meeting_id: str) -> str:
         raise ValueError(
             f"앞으로 감기로 합칠 수 없습니다 (그사이 프로젝트에 새 커밋이 있음): {exc}"
         ) from None
+    subjects = _git(m["root"], "log", "--format=%s", f"{job['base']}..HEAD").strip().splitlines()
     head = _git(m["root"], "rev-parse", "--short", "HEAD").strip()
     _cleanup(m["root"], job)
-    _edit(meeting_id, lambda x: x.update(job=None))
+    # 작업용 복사본이 없어졌으니 코더의 대화도 놓는다 (그 폴더에서만 이어 열 수 있다)
+    _edit(meeting_id, lambda x: (x.update(job=None), x["sessions"].pop("coder", None)))
+    _task_done(m, f"모델협업 '{m['name']}': {' · '.join(reversed(subjects))} ({head})")
     append(meeting_id, "system", "merge", f"{job['branch']} 를 합쳤습니다 ({head})")
     return head
 
@@ -632,7 +854,7 @@ def discard(meeting_id: str) -> None:
     if "coder" in runner.busy(meeting_id):
         raise ValueError("코더가 아직 일하는 중입니다")
     _cleanup(m["root"], job, force=True)
-    _edit(meeting_id, lambda x: x.update(job=None))
+    _edit(meeting_id, lambda x: (x.update(job=None), x["sessions"].pop("coder", None)))
     append(meeting_id, "system", "discard", f"{job['branch']} 를 버렸습니다")
 
 
@@ -648,7 +870,57 @@ def _cleanup(root: str, job: dict, force: bool = False) -> None:
         logger.warning("가지를 지우지 못했다: %s", job["branch"])
 
 
-def view(meeting_id: str) -> dict:
-    """화면이 보는 것: 회의 · 기록 · 돌고 있는 역할."""
+def manage(meeting_id: str, action: str, role: str) -> None:
+    """컨트롤러의 관리 카드 [실행]: 역할 하나를 새로 시작(대화를 놓음)하거나 압축(/compact)한다."""
     m = load(meeting_id)
-    return {"meeting": m, "log": log(meeting_id), "busy": runner.busy(meeting_id)}
+    if role not in ROLES or action not in ("reset", "compact"):
+        raise ValueError("알 수 없는 관리입니다")
+    if role in runner.busy(meeting_id):
+        raise ValueError(f"{LABEL[role]} 이(가) 일하는 중입니다. 끝난 뒤 해 주세요")
+    if action == "reset":
+        _edit(
+            meeting_id,
+            lambda x: (
+                x["sessions"].pop(role, None),
+                role == "codex" and x.pop("codexTokens", None),
+            ),
+        )
+        append(meeting_id, "system", "manage", f"{LABEL[role]} 의 대화를 새로 시작합니다")
+        return
+    if role == "codex":
+        raise ValueError("Codex 는 압축이 안 됩니다. 새로 시작만 됩니다")
+    session = m["sessions"].get(role)
+    if not session:
+        raise ValueError(f"{LABEL[role]} 은(는) 아직 대화가 없습니다")
+    cwd = (m.get("job") or {}).get("path") if role == "coder" else m["root"]
+    if not cwd:
+        raise ValueError("코더의 작업 폴더가 없습니다")
+    prompts = {"controller": CONTROLLER_PROMPT, "fable": OPINION_PROMPT, "coder": CODER_PROMPT}
+
+    def work() -> None:
+        from devdash.claude import chat as chat_log
+
+        before = (chat_log.context(session) or {}).get("tokens")
+        mode = "acceptEdits" if role == "coder" else "plan"
+        _claude(cwd, "/compact", CLAUDE_MODELS[role], prompts[role], session, mode)
+        after = (chat_log.context(session) or {}).get("tokens")
+        size = lambda t: "?" if t is None else f"{round(t / 10_000)}%"  # noqa: E731
+        append(
+            meeting_id,
+            "system",
+            "manage",
+            f"압축함: {LABEL[role]} ({size(before)} → {size(after)})",
+        )
+
+    runner.start(meeting_id, role, work)
+
+
+def view(meeting_id: str) -> dict:
+    """화면이 보는 것: 회의 · 기록 · 돌고 있는 역할 · 역할마다 컨텍스트."""
+    m = load(meeting_id)
+    return {
+        "meeting": m,
+        "log": log(meeting_id),
+        "busy": runner.busy(meeting_id),
+        "context": contexts(m),
+    }

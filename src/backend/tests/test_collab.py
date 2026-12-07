@@ -69,7 +69,7 @@ def fake(monkeypatch):
         answer = answers.get("codex", "codex 답")
         if isinstance(answer, Exception):
             raise answer
-        return answer, thread or "codex-1"
+        return answer, thread or "codex-1", 54_000
 
     monkeypatch.setattr(collab, "_claude", claude)
     monkeypatch.setattr(collab, "_codex", codex)
@@ -286,6 +286,7 @@ def test_Codex_는_읽기_전용으로_질문은_표준_입력으로_이어_묻�
     events = [
         {"type": "thread.started", "thread_id": "t-1"},
         {"type": "item.completed", "item": {"type": "agent_message", "text": "의견"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 120, "output_tokens": 5}},
     ]
 
     def run(args, cwd, stdin=""):
@@ -293,7 +294,7 @@ def test_Codex_는_읽기_전용으로_질문은_표준_입력으로_이어_묻�
         return 0, "\n".join(json.dumps(e) for e in events), ""
 
     monkeypatch.setattr(collab.runner, "run", run)
-    assert collab._codex("C:/p", "줄1\n줄2", "gpt-6.2-sol", None) == ("의견", "t-1")
+    assert collab._codex("C:/p", "줄1\n줄2", "gpt-6.2-sol", None) == ("의견", "t-1", 120)
     args, stdin = seen[0]
     assert "read-only" in args and args[-1] == "-" and stdin == "줄1\n줄2"
     assert 'model_reasoning_effort="high"' in args
@@ -370,17 +371,146 @@ def test_코더가_아무것도_바꾸지_않았으면_합치지_않는다(meeti
     assert collab.load(meeting["id"])["job"]
 
 
-def test_API_는_등록되지_않은_폴더로도_회의를_연다(client, fake, tmp_path, repo):
+def test_API_는_등록되지_않은_폴더를_그_자리에서_프로젝트로_등록한다(client, fake, tmp_path, repo):
+    """회의는 프로젝트의 할 일이라 프로젝트가 있어야 한다."""
     c, key = client
     plain = tmp_path / "그냥 폴더"
     plain.mkdir()
     made = c.post("/api/collab", json={"name": "회의", "root": f'"{plain}"'}).json()["meeting"]
-    assert made["project"] == "" and Path(made["root"]) == plain
+    assert made["project"] and records.project(made["project"])["root"]
     rows = {r["id"]: r for r in c.get("/api/collab").json()}
-    assert rows[made["id"]]["projectName"] == "그냥 폴더"
+    assert rows[made["id"]]["projectName"] == "그냥 폴더" and rows[made["id"]]["task"] == 1
     # 등록된 프로젝트의 폴더를 고르면 그 프로젝트로 묶는다
     same = c.post("/api/collab", json={"name": "회의2", "root": str(repo)}).json()["meeting"]
     assert same["project"] == key
     for bad in ("", "상대/경로", str(tmp_path / "없음")):
         r = c.post("/api/collab", json={"name": "회의", "root": bad})
         assert r.status_code == 409 and "전체 경로" in r.json()["error"]
+
+
+# --- 할 일 (회의 하나 = 할 일 하나) ---
+
+
+def tasks_dir(key):
+    return records.store.project_dir(key) / "tasks"
+
+
+def test_회의를_만들면_프로젝트의_할_일_목록에_다음_번호로_만든다(repo):
+    folder = tasks_dir("key-1")
+    folder.mkdir(parents=True)
+    (folder / "T-3-다른-세션.md").write_text("---\nstatus: doing\nsession: x\n---\n", "utf-8")
+    m = collab.create("로그인 구조", "key-1", str(repo))
+    assert m["task"] == {"number": 4, "file": "T-4-로그인-구조.md"}
+    meta = records.tasks.read_meta(folder / "T-4-로그인-구조.md")
+    assert meta["status"] == "doing" and meta["session"] == "모델협업 · 로그인 구조"
+    assert "# T-4 로그인 구조" in (folder / "T-4-로그인-구조.md").read_text("utf-8")
+    # 다른 세션의 할 일은 건드리지 않는다
+    assert records.tasks.read_meta(folder / "T-3-다른-세션.md")["status"] == "doing"
+    # 같은 번호가 이미 있으면(다른 세션이 막 만듦) 다음 번호
+    (folder / "T-5-누군가.md").write_text("---\nstatus: todo\n---\n", "utf-8")
+    assert collab.create("둘째", "key-1", str(repo))["task"]["number"] == 6
+
+
+def test_아무도_잡지_않은_할_일을_이어받는다(repo):
+    folder = tasks_dir("key-1")
+    folder.mkdir(parents=True)
+    (folder / "T-2-할-것.md").write_text(
+        "---\nstatus: todo\nsession:\ncreated: 2026-12-01\n---\n\n# T-2 할 것\n", "utf-8"
+    )
+    (folder / "T-3-하는-중.md").write_text("---\nstatus: doing\nsession: x\n---\n", "utf-8")
+    m = collab.create("이어받기", "key-1", str(repo), "T-2-할-것.md")
+    assert m["task"] == {"number": 2, "file": "T-2-할-것.md"}
+    assert records.tasks.read_meta(folder / "T-2-할-것.md")["status"] == "doing"
+    with pytest.raises(ValueError, match="todo"):
+        collab.create("뺏기", "key-1", str(repo), "T-3-하는-중.md")
+    with pytest.raises(ValueError, match="없습니다"):
+        collab.create("없음", "key-1", str(repo), "T-9-없음.md")
+
+
+def test_코더_커밋에는_할_일_번호를_붙이고_합치면_한_일에_적는다(meeting, fake, repo):
+    calls, answers = fake
+    answers["coder"] = coder_writes("b.py")
+    collab.code(meeting["id"], "b.py 를 만든다")
+    settle(meeting["id"])
+    number = meeting["task"]["number"]
+    prompt = next(c for c in calls if c[0] == "coder")[1]
+    assert f"[T-{number}]" in prompt and prompt.endswith("b.py 를 만든다")
+    collab.merge(meeting["id"])
+    text = (tasks_dir("key-1") / meeting["task"]["file"]).read_text("utf-8")
+    done = text.split("## 한 일")[1].split("## 남은 일")[0]
+    assert "모델협업 '설계 회의': b 추가" in done
+    assert "coder" not in collab.load(meeting["id"])["sessions"]  # 작업 폴더가 없어져 놓는다
+
+
+def test_끝내면_할_일을_완료로_닫고_다시_열면_진행_중으로(meeting, fake):
+    collab.close(meeting["id"])
+    path = tasks_dir("key-1") / meeting["task"]["file"]
+    assert records.tasks.read_meta(path)["status"] == "done"
+    assert "합친 변경 없음" in path.read_text("utf-8")  # 빈 '한 일' 로는 완료가 안 된다
+    with pytest.raises(ValueError, match="끝난 회의"):
+        collab.chat(meeting["id"], "안녕")
+    collab.reopen(meeting["id"])
+    assert records.tasks.read_meta(path)["status"] == "doing"
+    assert not collab.load(meeting["id"])["closed"]
+
+
+def test_회의를_지우면_진행_중이던_할_일을_놓아준다(meeting):
+    collab.remove(meeting["id"])
+    meta = records.tasks.read_meta(tasks_dir("key-1") / meeting["task"]["file"])
+    assert meta["status"] == "todo" and meta["session"] == ""
+
+
+# --- 컨텍스트 · 관리 ---
+
+
+def test_컨트롤러에게는_할_일과_역할마다_컨텍스트를_알려_준다(meeting, fake, monkeypatch):
+    from devdash.claude import chat
+
+    calls, answers = fake
+    monkeypatch.setattr(
+        chat, "context", lambda s: {"tokens": 540_000, "compactions": 2} if s == "fable-1" else None
+    )
+    collab.ask_opinions(meeting["id"], "질문")
+    settle(meeting["id"])
+    summary = next(c for c in calls if c[0] == "controller")[1]
+    assert f"[할 일] T-{meeting['task']['number']}" in summary
+    assert "Claude Fable 54% · 압축 2" in summary and "Codex 5%" in summary
+    assert "코더 대화 없음" in summary
+    ctx = collab.view(meeting["id"])["context"]
+    assert ctx["fable"] == {"tokens": 540_000, "compactions": 2}
+    assert ctx["codex"] == {"tokens": 54_000, "compactions": None} and ctx["coder"] is None
+
+
+def test_컨트롤러의_관리_블록을_읽는다():
+    text = "Fable 이 꽉 찼습니다.\n```관리\n압축: Fable\n- 새로 시작: 코더\n압축: Codex\n엉뚱한 줄\n```"
+    body, found = collab.actions(text)
+    assert body == "Fable 이 꽉 찼습니다."
+    # Codex 는 압축이 안 되니 그 줄은 버린다
+    assert found["manage"] == [
+        {"action": "compact", "role": "fable"},
+        {"action": "reset", "role": "coder"},
+    ]
+
+
+def test_새로_시작하면_그_역할의_대화만_놓는다(meeting, fake):
+    collab.ask_opinions(meeting["id"], "질문")
+    settle(meeting["id"])
+    collab.manage(meeting["id"], "reset", "codex")
+    m = collab.load(meeting["id"])
+    assert "codex" not in m["sessions"] and "codexTokens" not in m
+    assert m["sessions"]["fable"] == "fable-1"
+    with pytest.raises(ValueError, match="압축이 안 됩니다"):
+        collab.manage(meeting["id"], "compact", "codex")
+
+
+def test_압축은_그_대화에_compact_를_보낸다(meeting, fake):
+    calls, answers = fake
+    collab.ask_opinions(meeting["id"], "질문")
+    settle(meeting["id"])
+    collab.manage(meeting["id"], "compact", "fable")
+    settle(meeting["id"])
+    last = [c for c in calls if c[0] == "fable"][-1]
+    assert last[1] == "/compact" and last[2] == "fable-1"
+    assert any(e["kind"] == "manage" and "압축함" in e["text"] for e in collab.log(meeting["id"]))
+    with pytest.raises(ValueError, match="아직 대화가 없습니다"):
+        collab.manage(meeting["id"], "compact", "coder")

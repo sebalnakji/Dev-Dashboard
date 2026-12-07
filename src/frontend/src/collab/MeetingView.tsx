@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { collabAct, fetchMeeting, patchMeeting } from '../api/client'
+import { collabAct, fetchMeeting, manageMeeting, patchMeeting } from '../api/client'
+import { ContextMeter } from '../components/ContextMeter'
 import { BUTTON, INPUT, WARNING, reasonOf } from '../components/styles'
 import { useTabActive } from '../hooks/useTabActive'
 import { MarkdownView } from '../projects/MarkdownView'
-import type { CollabEntry, CollabRole, CollabView } from '../types'
+import type { CollabContext, CollabEntry, CollabManage, CollabRole, CollabView } from '../types'
 
 /** 누가 일하는 동안은 자주, 쉴 때는 드물게 다시 읽는다 */
 const BUSY_MS = 2000
@@ -79,7 +80,6 @@ export function MeetingView({ meetingId, onChanged }: { meetingId: string; onCha
     return <p className="m-6 text-sm text-gray-500">{error ?? '불러오는 중…'}</p>
   }
   const m = view.meeting
-  const codexLabel = CODEX_MODELS.find((x) => x.id === m.codexModel)?.label ?? m.codexModel
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -90,8 +90,9 @@ export function MeetingView({ meetingId, onChanged }: { meetingId: string; onCha
           title="Claude Fable"
           note="의견 · 읽기만"
           working={busy.includes('fable')}
+          context={view.context.fable}
         >
-          <Opinions entries={side('fable')} questions={questions} empty="의견을 받으면 여기에 옵니다." />
+          <Opinions entries={side('fable')} questions={questions} />
         </Pane>
 
         <Pane
@@ -99,6 +100,7 @@ export function MeetingView({ meetingId, onChanged }: { meetingId: string; onCha
           title="컨트롤러"
           note="Claude Opus"
           working={busy.includes('controller')}
+          context={view.context.controller}
           extra={
             busy.length > 0 && (
               <button type="button" className={BUTTON} onClick={() => act(collabAct(meetingId, 'stop'))}>
@@ -109,10 +111,19 @@ export function MeetingView({ meetingId, onChanged }: { meetingId: string; onCha
           footer={
             <>
               {m.job && <CoderCard view={view} onAct={act} />}
-              <Composer
-                disabled={busy.includes('controller')}
-                onSend={(text) => act(collabAct(meetingId, 'chat', text))}
-              />
+              {m.closed ? (
+                <div className="flex items-center justify-between gap-2 text-sm text-gray-500">
+                  <span>끝난 회의입니다{m.task ? ` (T-${m.task.number} 완료)` : ''}.</span>
+                  <button type="button" className={BUTTON} onClick={() => act(collabAct(meetingId, 'reopen'))}>
+                    다시 열기
+                  </button>
+                </div>
+              ) : (
+                <Composer
+                  disabled={busy.includes('controller')}
+                  onSend={(text) => act(collabAct(meetingId, 'chat', text))}
+                />
+              )}
             </>
           }
         >
@@ -124,6 +135,7 @@ export function MeetingView({ meetingId, onChanged }: { meetingId: string; onCha
           title="Codex"
           note="의견 · 읽기만"
           working={busy.includes('codex')}
+          context={view.context.codex}
           extra={
             <select
               title="Codex 모델 — Astra 는 더 뛰어나지만 사용량이 약 3배"
@@ -140,11 +152,7 @@ export function MeetingView({ meetingId, onChanged }: { meetingId: string; onCha
             </select>
           }
         >
-          <Opinions
-            entries={side('codex')}
-            questions={questions}
-            empty={`의견을 받으면 여기에 옵니다 (GPT-6.2 ${codexLabel}).`}
-          />
+          <Opinions entries={side('codex')} questions={questions} />
         </Pane>
       </div>
     </div>
@@ -156,6 +164,7 @@ function Pane({
   title,
   note,
   working,
+  context,
   extra,
   footer,
   className = '',
@@ -164,6 +173,8 @@ function Pane({
   title: string
   note: string
   working: boolean
+  /** 이 역할의 컨텍스트 (대화가 없으면 null) */
+  context?: CollabContext | null
   extra?: ReactNode
   footer?: ReactNode
   className?: string
@@ -188,6 +199,7 @@ function Pane({
           </span>
         )}
         <span className="flex-1" />
+        <Meter context={context} />
         {extra}
       </header>
       <div
@@ -205,16 +217,8 @@ function Pane({
   )
 }
 
-function Opinions({
-  entries,
-  questions,
-  empty,
-}: {
-  entries: CollabEntry[]
-  questions: Map<string, CollabEntry>
-  empty: string
-}) {
-  if (entries.length === 0) return <p className="text-sm text-gray-500">{empty}</p>
+function Opinions({ entries, questions }: { entries: CollabEntry[]; questions: Map<string, CollabEntry> }) {
+  if (entries.length === 0) return null
   return (
     <>
       {entries.map((e, i) => (
@@ -255,14 +259,7 @@ function Conversation({
   meetingId: string
   onAct: (r: Promise<CollabView & { error?: string }>) => Promise<boolean>
 }) {
-  if (entries.length === 0) {
-    return (
-      <p className="text-sm leading-relaxed text-gray-500">
-        아래에 적어 컨트롤러에게 말을 거세요. 간단한 것은 바로 답하고, 의견이 필요하면 질문안을 내놓습니다 — [의견
-        받기] 를 눌러야 두 모델에게 갑니다.
-      </p>
-    )
-  }
+  if (entries.length === 0) return null
   // 질문안 · 작업 지시를 이미 보냈나: 그 답 뒤에 사람이 보낸 요청이 있으면
   const sentAfter = (entry: CollabEntry, kind: string) => {
     const at = log.indexOf(entry)
@@ -314,6 +311,13 @@ function Conversation({
                 sent={sentAfter(e, 'opinion_request')}
                 disabled={busy.includes('fable') || busy.includes('codex')}
                 onSend={(text) => onAct(collabAct(meetingId, 'opinions', text))}
+              />
+            )}
+            {e.actions?.manage && (
+              <ManageCard
+                items={e.actions.manage}
+                busy={busy}
+                onRun={(x) => onAct(manageMeeting(meetingId, x.action, x.role))}
               />
             )}
             {e.actions?.code && (
@@ -400,6 +404,7 @@ function CoderCard({
     <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-violet-400/50 bg-[#2b2838] px-3 py-2 text-xs">
       <span className="text-violet-300">코더의 가지</span>
       <code className="text-gray-200">{job.branch}</code>
+      <Meter context={view.context.coder} />
       <span className="text-gray-500">{working ? '· 고치는 중…' : reviewing ? '· 검토 중…' : '· 검토가 끝나면 합치거나 버리세요'}</span>
       <span className="flex-1" />
       <button
@@ -452,6 +457,63 @@ function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: stri
       <button type="button" className={`${BUTTON} border-accent`} disabled={disabled || sending || !text.trim()} onClick={send}>
         보내기
       </button>
+    </div>
+  )
+}
+
+const ROLE_NAME: Record<CollabRole, string> = {
+  controller: '컨트롤러',
+  fable: 'Claude Fable',
+  codex: 'Codex',
+  coder: '코더',
+}
+
+/** 머리줄의 컨텍스트: 세션 칸과 같은 게이지. Codex 는 압축 횟수를 몰라 %만 */
+function Meter({ context }: { context?: CollabContext | null }) {
+  if (!context || context.tokens == null) return null
+  if (context.compactions == null) {
+    const percent = Math.min(100, Math.round((context.tokens / 1_000_000) * 100))
+    const color = percent >= 90 ? 'text-[#f06368]' : percent >= 80 ? 'text-[#e3b75f]' : 'text-gray-500'
+    return (
+      <span title={`컨텍스트 ${context.tokens.toLocaleString()} / 1,000,000 토큰`} className={`shrink-0 text-xs tabular-nums ${color}`}>
+        {percent}%
+      </span>
+    )
+  }
+  return <ContextMeter tokens={context.tokens} compactions={context.compactions} />
+}
+
+/** 컨트롤러가 낸 관리 제안: 역할마다 새로 시작 · 압축. 하나씩 [실행] */
+function ManageCard({
+  items,
+  busy,
+  onRun,
+}: {
+  items: CollabManage[]
+  busy: CollabRole[]
+  onRun: (item: CollabManage) => Promise<boolean>
+}) {
+  const [done, setDone] = useState<Set<number>>(new Set())
+  return (
+    <div className="mt-2 rounded-md border border-edge bg-[#1f242b] px-3 py-2.5">
+      <p className="mb-1.5 text-xs text-gray-400">관리 — 컨텍스트 정리</p>
+      {items.map((x, i) => (
+        <div key={i} className="flex items-center justify-between gap-2 py-1 text-sm text-gray-200">
+          <span>
+            {ROLE_NAME[x.role]} · {x.action === 'compact' ? '압축' : '새로 시작 (대화를 잊음)'}
+          </span>
+          <button
+            type="button"
+            className={BUTTON}
+            disabled={done.has(i) || busy.includes(x.role)}
+            onClick={async () => {
+              if (await onRun(x)) setDone((s) => new Set(s).add(i))
+            }}
+          >
+            {done.has(i) ? '실행함' : '실행'}
+          </button>
+        </div>
+      ))}
     </div>
   )
 }

@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { createMeeting, deleteMeeting, fetchMeetings, fetchProjects, patchMeeting, pickFolder } from '../api/client'
+import {
+  collabAct,
+  createMeeting,
+  deleteMeeting,
+  fetchMeetings,
+  fetchProjects,
+  fetchTasks,
+  patchMeeting,
+  pickFolder,
+} from '../api/client'
 import { Modal } from '../components/Modal'
 import { BUTTON, INPUT, NOTICE, OFFLINE, WARNING, reasonOf } from '../components/styles'
 import { MeetingView } from '../collab/MeetingView'
@@ -9,7 +18,7 @@ import { goToCollab, replaceCollab } from '../hooks/useHashRoute'
 import { useTabActive } from '../hooks/useTabActive'
 import { Menu } from '../projects/ProjectBar'
 import { rememberMeeting } from '../projects/remember'
-import type { CollabMeetingRow, ProjectRow } from '../types'
+import type { CollabMeetingRow, ProjectRow, TaskRow } from '../types'
 
 const LIST_MS = 10000
 
@@ -72,8 +81,12 @@ export function CollabPage({ selectedId }: { selectedId: string | null }) {
               className="flex min-w-0 cursor-pointer items-center gap-1.5 py-1 pr-1 pl-2.5"
             >
               {m.busy.length > 0 && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent" />}
-              <span className="truncate">{m.name}</span>
-              <span className="shrink-0 truncate text-[11px] text-gray-500">{m.projectName}</span>
+              <span className={`truncate ${m.closed ? 'text-gray-500' : ''}`}>{m.name}</span>
+              <span className="shrink-0 truncate text-[11px] text-gray-500">
+                {m.projectName}
+                {m.task != null && ` · T-${m.task}`}
+                {m.closed && ' · 끝남'}
+              </span>
             </button>
             <button
               type="button"
@@ -87,6 +100,14 @@ export function CollabPage({ selectedId }: { selectedId: string | null }) {
               <Menu
                 onClose={() => setMenuFor(null)}
                 items={[
+                  m.closed
+                    ? { label: '다시 열기', run: () => collabAct(m.id, 'reopen').then(load) }
+                    : {
+                        label: '끝내기 (할 일 완료)',
+                        run: () =>
+                          window.confirm(`'${m.name}' 회의를 끝내고 할 일을 완료로 닫을까요?`) &&
+                          collabAct(m.id, 'close').then((r) => (r.error ? window.alert(r.error) : load())),
+                      },
                   { label: '이름 바꾸기', run: () => setRenaming(m) },
                   { label: '지우기', danger: true, run: () => setRemoving(m) },
                 ]}
@@ -148,6 +169,8 @@ function NewMeetingDialog({ onClose, onMade }: { onClose: () => void; onMade: (i
   const [project, setProject] = useState('')
   const [folder, setFolder] = useState('')
   const [name, setName] = useState('')
+  const [task, setTask] = useState('')
+  const [todo, setTodo] = useState<{ project: string; list: TaskRow[] }>({ project: '', list: [] })
   const [message, setMessage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [picking, setPicking] = useState(false)
@@ -163,6 +186,17 @@ function NewMeetingDialog({ onClose, onMade }: { onClose: () => void; onMade: (i
 
   const other = project === OTHER
   const ready = name.trim() && (other ? folder.trim() : project)
+  // 그 프로젝트에서 아직 아무도 잡지 않은 할 일 — 고르면 이어받고, 아니면 새로 만든다
+  useEffect(() => {
+    if (!project || project === OTHER) return
+    let alive = true
+    fetchTasks(project)
+      .then((list) => alive && setTodo({ project, list: list.filter((t) => t.status === 'todo') }))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [project])
 
   async function pick() {
     setPicking(true)
@@ -175,7 +209,7 @@ function NewMeetingDialog({ onClose, onMade }: { onClose: () => void; onMade: (i
   async function save() {
     setBusy(true)
     const where = other ? { root: folder } : { project }
-    const r = await createMeeting(name, where).catch((e) => ({ error: reasonOf(e), meeting: null }))
+    const r = await createMeeting(name, where, task || undefined).catch((e) => ({ error: reasonOf(e), meeting: null }))
     setBusy(false)
     if (r.error || !r.meeting) setMessage(r.error ?? '만들지 못했습니다')
     else onMade(r.meeting.id)
@@ -198,7 +232,14 @@ function NewMeetingDialog({ onClose, onMade }: { onClose: () => void; onMade: (i
     >
       {message && <p className={`mb-3 ${NOTICE}`}>{message}</p>}
       <label className="mb-1 block text-xs text-gray-400">프로젝트</label>
-      <select className={`${INPUT} mb-2`} value={project} onChange={(e) => setProject(e.target.value)}>
+      <select
+        className={`${INPUT} mb-2`}
+        value={project}
+        onChange={(e) => {
+          setProject(e.target.value)
+          setTask('') // 고른 할 일은 그 프로젝트의 것이라 비운다
+        }}
+      >
         {projects?.map((p) => (
           <option key={p.key} value={p.key}>
             {p.name} — {p.root}
@@ -221,6 +262,15 @@ function NewMeetingDialog({ onClose, onMade }: { onClose: () => void; onMade: (i
           )}
         </div>
       )}
+      <label className="mt-1 mb-1 block text-xs text-gray-400">할 일</label>
+      <select className={`${INPUT} mb-2`} value={task} onChange={(e) => setTask(e.target.value)}>
+        <option value="">새 할 일 만들기</option>
+        {(todo.project === project ? todo.list : []).map((t) => (
+          <option key={t.file} value={t.file}>
+            T-{t.number} {t.title} (이어받기)
+          </option>
+        ))}
+      </select>
       <label className="mt-1 mb-1 block text-xs text-gray-400">회의 이름</label>
       <input
         autoFocus
