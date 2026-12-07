@@ -368,3 +368,19 @@ def test_코더가_아무것도_바꾸지_않았으면_합치지_않는다(meeti
     with pytest.raises(ValueError, match="합칠 커밋이 없습니다"):
         collab.merge(meeting["id"])
     assert collab.load(meeting["id"])["job"]
+
+
+def test_API_는_등록되지_않은_폴더로도_회의를_연다(client, fake, tmp_path, repo):
+    c, key = client
+    plain = tmp_path / "그냥 폴더"
+    plain.mkdir()
+    made = c.post("/api/collab", json={"name": "회의", "root": f'"{plain}"'}).json()["meeting"]
+    assert made["project"] == "" and Path(made["root"]) == plain
+    rows = {r["id"]: r for r in c.get("/api/collab").json()}
+    assert rows[made["id"]]["projectName"] == "그냥 폴더"
+    # 등록된 프로젝트의 폴더를 고르면 그 프로젝트로 묶는다
+    same = c.post("/api/collab", json={"name": "회의2", "root": str(repo)}).json()["meeting"]
+    assert same["project"] == key
+    for bad in ("", "상대/경로", str(tmp_path / "없음")):
+        r = c.post("/api/collab", json={"name": "회의", "root": bad})
+        assert r.status_code == 409 and "전체 경로" in r.json()["error"]

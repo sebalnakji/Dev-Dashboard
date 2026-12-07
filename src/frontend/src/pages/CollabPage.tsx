@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { createMeeting, deleteMeeting, fetchMeetings, fetchProjects, patchMeeting } from '../api/client'
+import { createMeeting, deleteMeeting, fetchMeetings, fetchProjects, patchMeeting, pickFolder } from '../api/client'
 import { Modal } from '../components/Modal'
 import { BUTTON, INPUT, NOTICE, OFFLINE, WARNING, reasonOf } from '../components/styles'
 import { MeetingView } from '../collab/MeetingView'
+import { useAbilities } from '../hooks/useAbilities'
 import { goToCollab, replaceCollab } from '../hooks/useHashRoute'
 import { useTabActive } from '../hooks/useTabActive'
 import { Menu } from '../projects/ProjectBar'
@@ -101,10 +102,7 @@ export function CollabPage({ selectedId }: { selectedId: string | null }) {
 
       {offline && <p className={`mx-4 mt-3 ${WARNING}`}>{OFFLINE}</p>}
       {meetings?.length === 0 && (
-        <p className="m-6 text-sm text-gray-400">
-          회의가 없습니다. [+ 회의] 로 프로젝트를 골라 시작하세요. 컨트롤러(Claude Opus)와 이야기하고, 필요할 때만
-          Claude Fable · Codex 의 의견을 받고, 정한 것은 코더가 새 가지에서 고칩니다.
-        </p>
+        <p className="m-6 text-sm text-gray-400">회의가 없습니다. [+ 회의] 로 프로젝트를 골라 시작하세요.</p>
       )}
       {current && <MeetingView key={current.id} meetingId={current.id} onChanged={load} />}
 
@@ -142,24 +140,42 @@ export function CollabPage({ selectedId }: { selectedId: string | null }) {
   )
 }
 
+/** 목록에서 고르는 값 중 '다른 폴더' 를 뜻하는 것 (프로젝트 키와 겹치지 않는 글자) */
+const OTHER = ':folder'
+
 function NewMeetingDialog({ onClose, onMade }: { onClose: () => void; onMade: (id: string) => void }) {
   const [projects, setProjects] = useState<ProjectRow[] | null>(null)
   const [project, setProject] = useState('')
+  const [folder, setFolder] = useState('')
   const [name, setName] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const { pickFolder: canPick } = useAbilities() // 윈도우가 아니면 [폴더 찾기] 를 숨긴다
   useEffect(() => {
     fetchProjects()
       .then((list) => {
         setProjects(list)
-        setProject((p) => p || list[0]?.key || '')
+        setProject((p) => p || list[0]?.key || OTHER)
       })
       .catch((e) => setMessage(reasonOf(e)))
   }, [])
 
+  const other = project === OTHER
+  const ready = name.trim() && (other ? folder.trim() : project)
+
+  async function pick() {
+    setPicking(true)
+    const r = await pickFolder().catch((e) => ({ path: null, error: reasonOf(e) }))
+    setPicking(false)
+    if (r.error) setMessage(r.error)
+    else if (r.path) setFolder(r.path)
+  }
+
   async function save() {
     setBusy(true)
-    const r = await createMeeting(name, project).catch((e) => ({ error: reasonOf(e), meeting: null }))
+    const where = other ? { root: folder } : { project }
+    const r = await createMeeting(name, where).catch((e) => ({ error: reasonOf(e), meeting: null }))
     setBusy(false)
     if (r.error || !r.meeting) setMessage(r.error ?? '만들지 못했습니다')
     else onMade(r.meeting.id)
@@ -174,12 +190,7 @@ function NewMeetingDialog({ onClose, onMade }: { onClose: () => void; onMade: (i
           <button type="button" className={BUTTON} onClick={onClose}>
             취소
           </button>
-          <button
-            type="button"
-            className={`${BUTTON} border-accent`}
-            disabled={busy || !name.trim() || !project}
-            onClick={save}
-          >
+          <button type="button" className={`${BUTTON} border-accent`} disabled={busy || !ready} onClick={save}>
             만들기
           </button>
         </>
@@ -187,26 +198,38 @@ function NewMeetingDialog({ onClose, onMade }: { onClose: () => void; onMade: (i
     >
       {message && <p className={`mb-3 ${NOTICE}`}>{message}</p>}
       <label className="mb-1 block text-xs text-gray-400">프로젝트</label>
-      <select className={`${INPUT} mb-3`} value={project} onChange={(e) => setProject(e.target.value)}>
+      <select className={`${INPUT} mb-2`} value={project} onChange={(e) => setProject(e.target.value)}>
         {projects?.map((p) => (
           <option key={p.key} value={p.key}>
             {p.name} — {p.root}
           </option>
         ))}
+        <option value={OTHER}>다른 폴더…</option>
       </select>
-      <label className="mb-1 block text-xs text-gray-400">회의 이름</label>
+      {other && (
+        <div className="mb-2 flex gap-2">
+          <input
+            className={INPUT}
+            value={folder}
+            placeholder="폴더 전체 경로"
+            onChange={(e) => setFolder(e.target.value)}
+          />
+          {canPick && (
+            <button type="button" className={`${BUTTON} shrink-0`} disabled={picking} onClick={pick}>
+              {picking ? '고르는 중…' : '폴더 찾기'}
+            </button>
+          )}
+        </div>
+      )}
+      <label className="mt-1 mb-1 block text-xs text-gray-400">회의 이름</label>
       <input
         autoFocus
         className={INPUT}
         value={name}
         maxLength={40}
-        placeholder="예: 로그인 구조 정하기"
         onChange={(e) => setName(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && name.trim() && project && !busy && save()}
+        onKeyDown={(e) => e.key === 'Enter' && ready && !busy && save()}
       />
-      <p className="mt-2 text-xs text-gray-500">
-        모두 그 프로젝트 폴더에서 일합니다. 의견 쪽은 읽기만 하고, 코더는 새 가지(작업용 복사본)에서만 고칩니다.
-      </p>
     </Modal>
   )
 }

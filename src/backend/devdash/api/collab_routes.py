@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 
 from fastapi import APIRouter
@@ -35,13 +36,15 @@ def list_meetings() -> list[dict]:
     """회의 목록 — 이름 · 프로젝트 · 돌고 있는 역할."""
     out = []
     for m in collab.meetings():
-        info = records.project(m["project"]) or {}
+        info = records.project(m["project"]) if m["project"] else None
         out.append(
             {
                 "id": m["id"],
                 "name": m["name"],
                 "project": m["project"],
-                "projectName": info.get("name") or m["project"],
+                # 등록되지 않은 폴더로 연 회의는 폴더 이름
+                "projectName": (info or {}).get("name")
+                or os.path.basename(m["root"].rstrip("/\\")),
                 "busy": collab.runner.busy(m["id"]),
             }
         )
@@ -50,15 +53,39 @@ def list_meetings() -> list[dict]:
 
 class CreateBody(BaseModel):
     name: str
-    project: str
+    project: str | None = None
+    """등록된 프로젝트 키. 없으면 root 로."""
+    root: str | None = None
+    """아무 폴더 (폴더 고르기 창 · 직접 적기). 등록된 프로젝트의 폴더면 그 프로젝트로 묶는다."""
+
+
+def _registered(folder: str) -> str | None:
+    """이 폴더가 등록된 프로젝트의 폴더면 그 키."""
+    target = records.store.same(folder)
+    for key in records.store.projects():
+        info = records.project(key)
+        if info and records.store.same(info["root"]) == target:
+            return key
+    return None
 
 
 @router.post("")
 def create(body: CreateBody) -> JSONResponse:
-    info = records.project(body.project)
-    if not info:
-        return JSONResponse({"error": "등록되지 않은 프로젝트입니다"}, status_code=409)
-    return _answer(None, lambda: collab.create(body.name, body.project, info["root"]))
+    if body.project:
+        info = records.project(body.project)
+        if not info:
+            return JSONResponse({"error": "등록되지 않은 프로젝트입니다"}, status_code=409)
+        key, root = body.project, info["root"]
+    else:
+        # 탐색기 '경로로 복사'는 따옴표를 붙인다
+        root = (body.root or "").strip().strip('"').strip()
+        if not root or not os.path.isabs(root) or not os.path.isdir(root):
+            return JSONResponse({"error": "있는 폴더의 전체 경로를 골라 주세요"}, status_code=409)
+        root = os.path.normpath(root)
+        key = _registered(root) or ""
+        if key:
+            root = records.project(key)["root"]
+    return _answer(None, lambda: collab.create(body.name, key, root))
 
 
 @router.get("/{meeting_id}")
