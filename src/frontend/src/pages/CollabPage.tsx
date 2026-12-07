@@ -13,7 +13,7 @@ import type { CollabMeetingRow, ProjectRow } from '../types'
 const LIST_MS = 10000
 
 /**
- * 협업 탭: 프로젝트 하나를 두고 컨트롤러(Opus)와 이야기하며, 필요할 때만 두 모델(Fable · Codex)의
+ * 모델협업 탭: 프로젝트 하나를 두고 컨트롤러(Opus)와 이야기하며, 필요할 때만 두 모델(Fable · Codex)의
  * 의견을 받고, 정한 것은 코더(Opus)가 새 가지에서 고친다. 보내기 · 의견 받기 · 코딩 맡기기 ·
  * 합치기는 늘 사람이 누른다.
  *

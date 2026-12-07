@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react'
  *   #/projects/<키>      프로젝트 탭의 그 프로젝트
  *   #/split              화면분할 탭 (화면은 페이지가 고른다)
  *   #/split/<화면 id>    화면분할 탭의 그 화면
- *   #/collab/<회의 id>   협업 탭의 그 회의 (#/collab 이면 페이지가 고른다)
+ *   #/collab/<회의 id>   모델협업 탭의 그 회의 (#/collab 이면 페이지가 고른다)
  *   #/<서버 id>          그 서버의 상세
  */
 export type Route =

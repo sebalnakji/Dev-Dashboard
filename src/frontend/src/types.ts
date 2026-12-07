@@ -497,7 +497,7 @@ export interface ScreenSession {
   project: string | null
 }
 
-/** 협업 탭: 역할 */
+/** 모델협업 탭: 역할 */
 export type CollabRole = 'controller' | 'fable' | 'codex' | 'coder'
 /** 협업 회의 목록의 한 줄 */
 export interface CollabMeetingRow {

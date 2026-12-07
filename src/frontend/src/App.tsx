@@ -36,7 +36,7 @@ export default function App() {
     route.view === 'split' ? route.id : undefined,
   )
   if (route.view === 'split' && route.id !== screenId) setScreenId(route.id)
-  // 협업 탭도 같다 — 숨어 있는 동안에는 회의를 다시 읽지 않는다
+  // 모델협업 탭도 같다 — 숨어 있는 동안에는 회의를 다시 읽지 않는다
   const [meetingId, setMeetingId] = useState<string | null | undefined>(
     route.view === 'collab' ? route.id : undefined,
   )
@@ -75,7 +75,7 @@ export default function App() {
           화면분할
         </Tab>
         <Tab active={onCollab} onClick={() => goToCollab(lastMeeting())}>
-          협업
+          모델협업
         </Tab>
         <LoginBadge now={now} />
       </nav>

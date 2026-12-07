@@ -73,7 +73,7 @@ export function lastScreen(): string | null {
 }
 export const rememberScreen = (id: string) => write('lastScreen', id)
 
-/** 협업 탭으로 돌아오면 마지막에 보던 회의를 다시 연다. */
+/** 모델협업 탭으로 돌아오면 마지막에 보던 회의를 다시 연다. */
 export function lastMeeting(): string | null {
   const value = read('lastMeeting')
   return typeof value === 'string' ? value : null
