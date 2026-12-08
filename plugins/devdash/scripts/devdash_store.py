@@ -160,7 +160,11 @@ def relative_in_project(file_path: str, root: str) -> tuple[str, str | None] | N
     # git 이 준 경로의 길이로 자르면 빈 경로가 된다
     real_f = norm(os.path.realpath(f))
     parent = real_f.rsplit("/", 1)[0]
-    top = worktree_root(parent) if Path(parent).is_dir() else None
+    # 아직 없는 폴더(곧 만들 새 폴더)면 있는 가장 가까운 상위 폴더로 찾는다. 새 폴더 안에 새 파일을
+    # 쓰기 직전에는 그 폴더가 없어, 프로젝트 밖 작업용 복사본을 못 알아보고 직전 스냅샷을 건너뛰었다
+    while "/" in parent and not Path(parent).is_dir():
+        parent = parent.rsplit("/", 1)[0]
+    top = worktree_root(parent) if "/" in parent and Path(parent).is_dir() else None
     real_top = norm(os.path.realpath(top)) if top else None
     if real_top and same(real_top) != same(root) and _under(same(real_f), same(real_top)):
         main = _git_main_root(real_top)

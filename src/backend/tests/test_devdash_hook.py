@@ -165,6 +165,32 @@ def test_worktree_안의_파일은_원래_저장소_기준_경로로_바꾼다(e
     )
 
 
+def test_밖의_worktree_에_아직_없는_폴더의_파일도_알아본다(env):
+    """새 폴더 안에 새 파일을 쓰기 직전(PreToolUse)에는 그 폴더가 아직 없다."""
+    store.register(env["repo"])
+    path = env["wt"] / "notes" / "deep" / "new.txt"
+    assert store.relative_in_project(str(path), env["root"]) == ("notes/deep/new.txt", "wt-outside")
+
+
+def test_밖의_worktree_새_폴더에_쓴_새_파일도_직전_스냅샷이_남는다(env, capsys, doing):
+    """직전(없던 파일 → blob None)과 이후가 모두 남아야 차례별 비교가 '새 파일' 로 보인다."""
+    path = env["wt"] / "notes" / "new.txt"
+    data = {
+        "session_id": "s1",
+        "prompt_id": "p1",
+        "cwd": str(env["wt"]),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(path), "content": "새"},
+    }
+    run_hook("PreToolUse", data, capsys)
+    path.parent.mkdir()
+    path.write_text("새", encoding="utf-8")
+    run_hook("PostToolUse", data, capsys)
+    rows = [(r["path"], r["worktree"], r["when"], r["blob"] is None) for r in snaps(env)]
+    assert rows[0] == ("notes/new.txt", "wt-outside", "before", True)
+    assert rows[1][:3] == ("notes/new.txt", "wt-outside", "after")
+
+
 def test_저장소_안_claude_worktree_도_이름을_떼어_낸다(env):
     """실제 .claude/worktrees/<이름> worktree (백그라운드 세션이 스스로 만드는 곳)."""
     store.register(env["repo"])
