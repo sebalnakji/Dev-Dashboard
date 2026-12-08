@@ -27,6 +27,11 @@ def git(*args, cwd):
     )
 
 
+def opened(calls, role) -> str:
+    """그 역할의 첫 대화를 열 때 미리 정한 번호."""
+    return next(c[5] for c in calls if c[0] == role and c[5])
+
+
 def settle(meeting_id: str, limit: float = 10) -> None:
     """뒤에서 도는 역할이 모두 끝날 때까지."""
     end = time.time() + limit
@@ -132,7 +137,8 @@ def test_채팅은_컨트롤러가_답하고_대화를_이어_기억한다(meeti
     ]
     reply = collab.log(meeting["id"])[1]
     assert reply["text"] == "답입니다" and reply["actions"] == {"opinion": "질문"}
-    assert [c[2] for c in calls] == [None, "controller-1"]  # 둘째부터 이어 받는다
+    # 첫 대화는 번호를 미리 정해 열고, 둘째부터 그 번호를 이어 받는다
+    assert [c[2] for c in calls] == [None, calls[0][5]] and calls[0][5]
     assert all(c[3] == "plan" for c in calls)  # 컨트롤러는 읽기만
 
 
@@ -153,9 +159,9 @@ def test_의견은_둘에게_따로_묻고_둘_다_오면_컨트롤러가_정리
     assert "Fable 의견" in summary and "Codex 의견" in summary and "A 냐 B 냐?" in summary
     assert next(e for e in log if e["role"] == "codex")["model"] == "gpt-6.2-sol"
     assert collab.load(meeting["id"])["sessions"] == {
-        "fable": "fable-1",
+        "fable": opened(calls, "fable"),
         "codex": "codex-1",
-        "controller": "controller-1",
+        "controller": opened(calls, "controller"),
     }
 
 
@@ -468,7 +474,9 @@ def test_컨트롤러에게는_할_일과_역할마다_컨텍스트를_알려_�
 
     calls, answers = fake
     monkeypatch.setattr(
-        chat, "context", lambda s: {"tokens": 540_000, "compactions": 2} if s == "fable-1" else None
+        chat,
+        "context",
+        lambda s: {"tokens": 540_000, "compactions": 2} if s == opened(calls, "fable") else None,
     )
     collab.ask_opinions(meeting["id"], "질문")
     settle(meeting["id"])
@@ -493,12 +501,13 @@ def test_컨트롤러의_관리_블록을_읽는다():
 
 
 def test_새로_시작하면_그_역할의_대화만_놓는다(meeting, fake):
+    calls, answers = fake
     collab.ask_opinions(meeting["id"], "질문")
     settle(meeting["id"])
     collab.manage(meeting["id"], "reset", "codex")
     m = collab.load(meeting["id"])
     assert "codex" not in m["sessions"] and "codexTokens" not in m
-    assert m["sessions"]["fable"] == "fable-1"
+    assert m["sessions"]["fable"] == opened(calls, "fable")
     with pytest.raises(ValueError, match="압축이 안 됩니다"):
         collab.manage(meeting["id"], "compact", "codex")
 
@@ -510,7 +519,7 @@ def test_압축은_그_대화에_compact_를_보낸다(meeting, fake):
     collab.manage(meeting["id"], "compact", "fable")
     settle(meeting["id"])
     last = [c for c in calls if c[0] == "fable"][-1]
-    assert last[1] == "/compact" and last[2] == "fable-1"
+    assert last[1] == "/compact" and last[2] == opened(calls, "fable")
     assert any(e["kind"] == "manage" and "압축함" in e["text"] for e in collab.log(meeting["id"]))
     with pytest.raises(ValueError, match="아직 대화가 없습니다"):
         collab.manage(meeting["id"], "compact", "coder")
@@ -540,7 +549,7 @@ def test_새_코더_대화는_할_일_주인_이름으로_먼저_적어_훅이_�
     third = [c for c in calls if c[0] == "coder"][-1]
     assert third[5] and third[5] != first[5]
     assert store.session_info("key-1", third[5])["name"] == owner
-    assert store.session_info("key-1", first[5])["name"].startswith(f"{owner} · 지난 코더")
+    assert store.session_info("key-1", first[5])["name"].startswith(f"{owner} · 지난 대화")
 
 
 def test_회의_이름을_바꾸고_다시_열어도_할_일_주인은_그대로(meeting):
@@ -549,3 +558,32 @@ def test_회의_이름을_바꾸고_다시_열어도_할_일_주인은_그대로
     collab.reopen(meeting["id"])
     meta = records.tasks.read_meta(tasks_dir("key-1") / meeting["task"]["file"])
     assert meta["status"] == "doing" and meta["session"] == "모델협업 · 설계 회의"
+
+
+def test_컨트롤러와_Fable_도_알아볼_수_있는_이름으로_연다(meeting, fake):
+    calls, answers = fake
+    store = collab.devdash_store
+    collab.ask_opinions(meeting["id"], "질문")
+    settle(meeting["id"])
+    names = {
+        c[0]: store.session_info("key-1", c[5])["name"]
+        for c in calls
+        if c[0] in ("controller", "fable") and c[5]
+    }
+    assert names == {
+        "fable": "모델협업 · 설계 회의 · Fable",
+        "controller": "모델협업 · 설계 회의 · 컨트롤러",
+    }
+    # 이어 부를 때는 새 번호를 정하지 않는다
+    collab.chat(meeting["id"], "더")
+    settle(meeting["id"])
+    assert [c for c in calls if c[0] == "controller"][-1][5] is None
+
+
+def test_같은_이름의_회의가_둘이면_할_일_주인_이름을_가른다(repo):
+    """주인 이름이 같으면 훅이 진행 중 할 일을 둘로 보고 변경을 어디에도 붙이지 못한다."""
+    a = collab.create("같은 이름", "key-1", str(repo))
+    b = collab.create("같은 이름", "key-1", str(repo))
+    owner = lambda m: records.tasks.read_meta(tasks_dir("key-1") / m["task"]["file"])["session"]  # noqa: E731
+    assert owner(a) == "모델협업 · 같은 이름"
+    assert owner(b) == "모델협업 · 같은 이름 2"

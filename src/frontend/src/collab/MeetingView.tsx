@@ -429,7 +429,7 @@ function CoderCard({
   )
 }
 
-/** 컨트롤러에게 보내는 입력. Ctrl+Enter 로 보낸다 */
+/** 컨트롤러에게 보내는 입력. Enter 로 보내고 Shift+Enter 로 줄을 바꾼다 */
 function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: string) => Promise<boolean> }) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
@@ -444,11 +444,12 @@ function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: stri
     <div className="flex items-end gap-2">
       <textarea
         className={`${INPUT} max-h-48 min-h-[60px] resize-y text-[14px] leading-relaxed`}
-        placeholder={disabled ? '컨트롤러가 답하는 중…' : '컨트롤러에게 (Ctrl+Enter 로 보내기)'}
+        placeholder={disabled ? '컨트롤러가 답하는 중…' : '컨트롤러에게 (Enter 보내기 · Shift+Enter 줄 바꿈)'}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+          // 한글 조합 중의 Enter 는 글자를 끝내는 것이라 보내지 않는다
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault()
             send()
           }

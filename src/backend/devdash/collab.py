@@ -223,6 +223,29 @@ def _session_name(name: str) -> str:
     return f"모델협업 · {name}"
 
 
+def _owner_name(project_key: str, name: str) -> str:
+    """할 일의 주인(세션 이름): '모델협업 · 회의 이름'. 같은 프로젝트에서 이미 쓰는 이름이면 뒤에
+    ' 2' · ' 3' 을 붙인다. 훅은 세션 이름으로 진행 중 할 일을 찾아서, 이름이 같은 회의가 둘이면
+    진행 중 할 일이 둘로 보여 변경을 어느 할 일에도 붙이지 못한다."""
+    from devdash import records
+
+    taken = {
+        records.tasks.read_meta(p).get("session") for p in _tasks_dir(project_key).glob("T-*.md")
+    }
+    sessions = devdash_store.project_dir(project_key) / "sessions"
+    if sessions.is_dir():
+        taken |= {
+            devdash_store.session_info(project_key, p.stem).get("name")
+            for p in sessions.glob("*.json")
+        }
+    base = _session_name(name)
+    owner, n = base, 1
+    while owner in taken:
+        n += 1
+        owner = f"{base} {n}"
+    return owner
+
+
 def _open_task(project_key: str, name: str, task_file: str | None) -> dict:
     """회의의 할 일: 고른 할 일(todo)을 진행 중으로 잡거나, 다음 번호로 새로 만든다.
     번호는 할 일 기록 규칙대로 가장 큰 번호 + 1, 그 번호가 이미 있으면 다음 번호."""
@@ -238,7 +261,7 @@ def _open_task(project_key: str, name: str, task_file: str | None) -> dict:
         if records.tasks.read_meta(path).get("status") != "todo":
             raise ValueError("아직 아무도 잡지 않은 할 일(todo)만 이어받을 수 있습니다")
         text = records.tasks.set_meta(text, "status", "doing")
-        text = records.tasks.set_meta(text, "session", _session_name(name))
+        text = records.tasks.set_meta(text, "session", _owner_name(project_key, name))
         path.write_text(text, encoding="utf-8", newline="")
         return {"number": int(m.group(1)), "file": path.name}
     numbers = [
@@ -248,7 +271,8 @@ def _open_task(project_key: str, name: str, task_file: str | None) -> dict:
     ]
     n = max(numbers, default=0) + 1
     slug = re.sub(r"[\\/:*?\"<>|\s]+", "-", name).strip("-")[:40] or "모델협업"
-    meta = f"status: doing\nsession: {_session_name(name)}\ncreated: {time.strftime('%Y-%m-%d')}"
+    owner = _owner_name(project_key, name)
+    meta = f"status: doing\nsession: {owner}\ncreated: {time.strftime('%Y-%m-%d')}"
     while True:
         # 다른 세션이 같은 번호를 막 만들었을 수 있다 — 그 번호로 시작하는 파일이 있으면 다음 번호
         if not any(folder.glob(f"T-{n}-*.md")):
@@ -281,27 +305,34 @@ def _task_owner(m: dict) -> str | None:
     return (records.tasks.read_meta(path).get("session") or None) if path else None
 
 
-def _coder_session(m: dict) -> str | None:
-    """새 코더 대화의 번호를 미리 정하고, 그 번호에 할 일의 주인 이름을 먼저 적어 둔다.
+ROLE_SUFFIX = {"controller": " · 컨트롤러", "fable": " · Fable", "coder": ""}
+"""역할 대화의 세션 이름 = 할 일 주인 이름 + 이것. 코더는 할 일의 주인 이름 그대로 —
+훅이 그 이름으로 진행 중 할 일을 찾아 코더의 변경을 붙인다."""
 
-    devdash 훅은 '세션 이름 → 그 이름의 진행 중 할 일' 로 바뀐 파일 · 스냅샷을 할 일에 붙인다.
-    이름 없이 부르면 훅이 '<프로젝트>_00N' 을 붙여 코더의 변경이 '할 일 없이 고친 변경' 이 됐다.
-    같은 이름을 쥔 다른 대화(이 회의의 지난 코더)는 이름을 바꿔 둔다 — 이름이 겹치면 기록이 섞인다.
+
+def _new_session(m: dict, role: str) -> str | None:
+    """새 역할 대화의 번호를 미리 정하고, 그 번호에 세션 이름을 먼저 적어 둔다.
+
+    이름 없이 부르면 devdash 훅이 '<프로젝트>_00N' 을 붙였다: 코더의 변경은 '할 일 없이 고친
+    변경' 이 됐고, 컨트롤러 · Fable 은 세션 목록에 알아볼 수 없는 이름으로 쌓였다.
+    같은 이름을 쥔 다른 대화(이 역할의 지난 대화)는 이름을 바꿔 둔다 — 이름이 겹치면 기록이 섞인다.
+    할 일이 없는 회의(옛 회의)는 이름 없이 부른다.
     """
     owner = _task_owner(m)
     if not owner:
         return None
+    name = owner + ROLE_SUFFIX[role]
     sid = str(uuid.uuid4())
     key = m["project"]
     folder = devdash_store.project_dir(key) / "sessions"
     with devdash_store.locked(devdash_store.project_dir(key) / "names"):
         for path in folder.glob("*.json") if folder.is_dir() else ():
-            if devdash_store.session_info(key, path.stem).get("name") == owner:
+            if devdash_store.session_info(key, path.stem).get("name") == name:
                 devdash_store.update_session(
-                    key, path.stem, name=f"{owner} · 지난 코더 {path.stem[:8]}"
+                    key, path.stem, name=f"{name} · 지난 대화 {path.stem[:8]}"
                 )
         # hinted: '작업 기록 폴더' 알림을 내지 않는다 — 할 일 파일은 대시보드가 쓴다
-        devdash_store.update_session(key, sid, name=owner, hinted=owner)
+        devdash_store.update_session(key, sid, name=name, hinted=name)
     return sid
 
 
@@ -685,13 +716,15 @@ def _footer(m: dict) -> str:
 
 def _controller_turn(meeting_id: str, prompt: str, kind: str = "reply") -> None:
     m = load(meeting_id)
+    resume = m["sessions"].get("controller")
     text, session = _claude(
         m["root"],
         prompt + _footer(m),
         CLAUDE_MODELS["controller"],
         CONTROLLER_PROMPT,
-        m["sessions"].get("controller"),
+        resume,
         "plan",
+        None if resume else _new_session(m, "controller"),
     )
     _session(meeting_id, "controller", session)
     body, found = actions(text)
@@ -734,14 +767,16 @@ def ask_opinions(meeting_id: str, question: str) -> None:
 
     def fable() -> None:
         m = load(meeting_id)
+        resume = m["sessions"].get("fable")
         try:
             text, session = _claude(
                 m["root"],
                 question,
                 CLAUDE_MODELS["fable"],
                 OPINION_PROMPT,
-                m["sessions"].get("fable"),
+                resume,
                 "plan",
+                None if resume else _new_session(m, "fable"),
             )
         except Exception as exc:
             finished("fable", f"(답하지 못함: {exc})")
@@ -821,7 +856,7 @@ def code(meeting_id: str, instruction: str) -> None:
             CODER_PROMPT,
             resume,
             "acceptEdits",
-            None if resume else _coder_session(m),
+            None if resume else _new_session(m, "coder"),
         )
         _session(meeting_id, "coder", session)
         append(meeting_id, "coder", "report", text, branch=job["branch"])
