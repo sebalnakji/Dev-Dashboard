@@ -89,6 +89,8 @@ CONTROLLER_PROMPT = """너는 협업 회의의 컨트롤러다. 한국어로 답
 8. [코더 권한] 줄이 코더가 고칠 수 있는 곳을 알려 준다. '가지 안에서만' 이면 코더는 작업용 복사본
    밖(원래 프로젝트 폴더, git 에서 빠진 폴더)을 읽거나 쓰지 못한다. 그런 일이면 작업 지시 전에
    사용자에게 작업 지시 카드의 '코더 권한' 을 '프로젝트 폴더까지' 로 바꾸라고 말한다.
+9. 사용자가 붙인 이미지([첨부 이미지])는 그 뒤에 낸 질문안 · 작업 지시에 함께 붙어 두 모델과
+   코더도 직접 본다. 이미지 내용을 글로 다시 옮겨 적지 말고 '첨부 이미지의 ○○' 처럼 가리킨다.
 """
 
 OPINION_PROMPT = """너는 협업 회의에서 의견을 내는 역할이다. 한국어로 답한다.
@@ -129,6 +131,49 @@ def _dir(meeting_id: str) -> Path:
     if not re.fullmatch(r"[0-9a-f]{8}", meeting_id or ""):
         raise KeyError("없는 회의입니다")
     return root_dir() / meeting_id
+
+
+IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+IMAGE_LIMIT = 10 * 1024 * 1024
+_IMAGE_NAME = re.compile(r"[0-9a-f]{32}\.(png|jpg|gif|webp)")
+
+
+def save_image(meeting_id: str, data: bytes, kind: str) -> str:
+    """붙인 이미지를 회의 폴더에 둔다. 돌려주는 이름으로 메시지에 붙인다."""
+    load(meeting_id)
+    ext = IMAGE_TYPES.get(kind)
+    if not ext:
+        raise ValueError("PNG · JPEG · GIF · WebP 이미지만 붙일 수 있습니다")
+    if not data:
+        raise ValueError("빈 이미지입니다")
+    if len(data) > IMAGE_LIMIT:
+        raise ValueError("이미지는 10MB 까지 붙일 수 있습니다")
+    folder = _dir(meeting_id) / "images"
+    folder.mkdir(exist_ok=True)
+    name = f"{uuid.uuid4().hex}.{ext}"
+    (folder / name).write_bytes(data)
+    return name
+
+
+def image_path(meeting_id: str, name: str) -> Path:
+    """이름은 save_image 가 만든 모양만 받는다 — 경로를 넘어가지 못하게."""
+    if not _IMAGE_NAME.fullmatch(name or ""):
+        raise KeyError("없는 이미지입니다")
+    path = _dir(meeting_id) / "images" / name
+    if not path.is_file():
+        raise KeyError("없는 이미지입니다")
+    return path
+
+
+def _image_paths(meeting_id: str, names: list[str] | tuple[str, ...]) -> list[str]:
+    return [str(image_path(meeting_id, n)) for n in dict.fromkeys(names)]
+
+
+def _with_images(text: str, paths: list[str]) -> str:
+    """Claude 에게는 파일 경로를 적어 준다 — 직접 열어 본다 (claude -p 로 확인)."""
+    if not paths:
+        return text
+    return text + "\n\n[첨부 이미지] 아래 파일을 열어 본다.\n" + "\n".join(f"- {p}" for p in paths)
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -537,7 +582,7 @@ def _claude(
 
 
 def _codex(
-    cwd: str, prompt: str, model: str, thread: str | None
+    cwd: str, prompt: str, model: str, thread: str | None, images: list[str] | tuple = ()
 ) -> tuple[str, str | None, int | None]:
     """codex exec 한 번 (읽기 전용). (마지막 답, thread 번호, 마지막 차례의 입력 토큰 — 컨텍스트가
     찬 정도). 실패하면 RuntimeError."""
@@ -549,6 +594,8 @@ def _codex(
     else:
         args = [exe, "exec", "--json", "--skip-git-repo-check", "-m", model, "-s", "read-only"]
         args += [*effort, "-C", cwd, "-"]
+    # --image=경로 꼴로: '-i 경로 -' 는 여러 값을 받는 옵션이라 질문 자리 '-' 까지 이미지로 읽힌다
+    args[-1:-1] = [f"--image={p}" for p in images]
     code, out, err = runner.run(
         args, cwd, prompt
     )  # '-': 질문은 표준 입력으로 (claude 와 같은 까닭)
@@ -750,24 +797,31 @@ def _controller_turn(meeting_id: str, prompt: str, kind: str = "reply") -> None:
     append(meeting_id, "controller", kind, body, actions=found)
 
 
-def chat(meeting_id: str, text: str) -> None:
-    """사용자 → 컨트롤러."""
-    if not text or not text.strip():
+def chat(meeting_id: str, text: str, images: list[str] | tuple[str, ...] = ()) -> None:
+    """사용자 → 컨트롤러. 붙인 이미지는 컨트롤러가 파일로 열어 본다."""
+    text = (text or "").strip()
+    if not text and not images:
         raise ValueError("보낼 글을 적어 주세요")
     _open_only(load(meeting_id))
-    append(meeting_id, "user", "chat", text.strip())
-    runner.start(meeting_id, "controller", lambda: _controller_turn(meeting_id, text.strip()))
+    paths = _image_paths(meeting_id, images)
+    extra = {"images": list(dict.fromkeys(images))} if images else {}
+    append(meeting_id, "user", "chat", text, **extra)
+    prompt = _with_images(text or "(이미지만 보냄)", paths)
+    runner.start(meeting_id, "controller", lambda: _controller_turn(meeting_id, prompt))
 
 
-def ask_opinions(meeting_id: str, question: str) -> None:
-    """[의견 받기]: 같은 질문을 Fable 과 Codex 에게. 둘 다 오면 컨트롤러가 정리한다."""
+def ask_opinions(meeting_id: str, question: str, images: list[str] | tuple[str, ...] = ()) -> None:
+    """[의견 받기]: 같은 질문을 Fable 과 Codex 에게. 둘 다 오면 컨트롤러가 정리한다.
+    이미지는 Fable 에게 파일 경로로, Codex 에게 --image 로 붙인다."""
     if not question or not question.strip():
         raise ValueError("질문을 적어 주세요")
     _open_only(load(meeting_id))
     if {"fable", "codex"} & set(runner.busy(meeting_id)):
         raise ValueError("의견을 받는 중입니다. 끝난 뒤 다시 보내 주세요")
     question = question.strip()
-    request = append(meeting_id, "user", "opinion_request", question)
+    paths = _image_paths(meeting_id, images)
+    extra = {"images": list(dict.fromkeys(images))} if images else {}
+    request = append(meeting_id, "user", "opinion_request", question, **extra)
     done: dict[str, str] = {}
     gate = threading.Lock()
 
@@ -790,7 +844,7 @@ def ask_opinions(meeting_id: str, question: str) -> None:
         try:
             text, session = _claude(
                 m["root"],
-                question,
+                _with_images(question, paths),
                 CLAUDE_MODELS["fable"],
                 OPINION_PROMPT,
                 resume,
@@ -810,7 +864,7 @@ def ask_opinions(meeting_id: str, question: str) -> None:
         prompt = f"{OPINION_PROMPT}\n\n[질문]\n{question}" if first else question
         try:
             text, thread, tokens = _codex(
-                m["root"], prompt, m["codexModel"], m["sessions"].get("codex")
+                m["root"], prompt, m["codexModel"], m["sessions"].get("codex"), paths
             )
         except Exception as exc:
             finished("codex", f"(답하지 못함: {exc})")
@@ -832,7 +886,7 @@ def _is_git(root: str) -> bool:
         return False
 
 
-def code(meeting_id: str, instruction: str) -> None:
+def code(meeting_id: str, instruction: str, images: list[str] | tuple[str, ...] = ()) -> None:
     """[코딩 맡기기]: 코더가 이 회의의 가지에서 일한다. 가지가 없으면 지금 커밋에서 새로 만들고,
     있으면 그 가지에서 이어 한다 ([다시 지시]). 끝나면 컨트롤러가 검토한다."""
     if not instruction or not instruction.strip():
@@ -842,7 +896,9 @@ def code(meeting_id: str, instruction: str) -> None:
     if not _is_git(m["root"]):
         raise ValueError("git 저장소가 아닌 프로젝트라 코딩을 맡길 수 없습니다")
     instruction = instruction.strip()
-    append(meeting_id, "user", "code_request", instruction)
+    paths = _image_paths(meeting_id, images)
+    extra = {"images": list(dict.fromkeys(images))} if images else {}
+    append(meeting_id, "user", "code_request", instruction, **extra)
 
     def work() -> None:
         m = load(meeting_id)
@@ -876,7 +932,7 @@ def code(meeting_id: str, instruction: str) -> None:
         resume = m["sessions"].get("coder")
         text, session = _claude(
             job["path"],
-            note + instruction,
+            note + _with_images(instruction, paths),
             CLAUDE_MODELS["coder"],
             CODER_PROMPT,
             resume,

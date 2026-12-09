@@ -7,11 +7,13 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 from collections.abc import Callable
 
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from devdash import collab, records
@@ -134,21 +136,47 @@ def remove(meeting_id: str) -> JSONResponse:
 
 class TextBody(BaseModel):
     text: str
+    images: list[str] = []
 
 
 @router.post("/{meeting_id}/chat")
 def chat(meeting_id: str, body: TextBody) -> JSONResponse:
-    return _answer(meeting_id, lambda: collab.chat(meeting_id, body.text))
+    return _answer(meeting_id, lambda: collab.chat(meeting_id, body.text, body.images))
 
 
 @router.post("/{meeting_id}/opinions")
 def opinions(meeting_id: str, body: TextBody) -> JSONResponse:
-    return _answer(meeting_id, lambda: collab.ask_opinions(meeting_id, body.text))
+    return _answer(meeting_id, lambda: collab.ask_opinions(meeting_id, body.text, body.images))
 
 
 @router.post("/{meeting_id}/code")
 def code(meeting_id: str, body: TextBody) -> JSONResponse:
-    return _answer(meeting_id, lambda: collab.code(meeting_id, body.text))
+    return _answer(meeting_id, lambda: collab.code(meeting_id, body.text, body.images))
+
+
+class ImageBody(BaseModel):
+    type: str
+    data: str  # base64
+
+
+@router.post("/{meeting_id}/images")
+def add_image(meeting_id: str, body: ImageBody) -> JSONResponse:
+    """붙여넣기 · 끌어다 놓기 한 이미지. 돌려주는 이름을 보낼 때 images 에 넣는다."""
+    try:
+        data = base64.b64decode(body.data, validate=True)
+        return JSONResponse({"name": collab.save_image(meeting_id, data, body.type)})
+    except KeyError as exc:
+        return JSONResponse({"error": exc.args[0]}, status_code=404)
+    except (ValueError, binascii.Error) as exc:
+        return JSONResponse({"error": str(exc) or "이미지를 읽지 못했습니다"}, status_code=409)
+
+
+@router.get("/{meeting_id}/images/{name}", response_model=None)
+def image(meeting_id: str, name: str) -> FileResponse | JSONResponse:
+    try:
+        return FileResponse(collab.image_path(meeting_id, name))
+    except KeyError as exc:
+        return JSONResponse({"error": exc.args[0]}, status_code=404)
 
 
 @router.post("/{meeting_id}/merge")

@@ -69,8 +69,8 @@ def fake(monkeypatch):
             raise answer
         return answer, session or new or f"{role}-1"
 
-    def codex(cwd, prompt, model, thread):
-        calls.append(("codex", prompt, thread, model, cwd))
+    def codex(cwd, prompt, model, thread, images=()):
+        calls.append(("codex", prompt, thread, model, cwd, images))
         answer = answers.get("codex", "codex 답")
         if isinstance(answer, Exception):
             raise answer
@@ -638,3 +638,74 @@ def test_API_로_코더_권한을_바꾼다(client, fake):
     body = c.patch(f"/api/collab/{mid}", json={"coderAccess": "project"}).json()
     assert body["meeting"]["coderAccess"] == "project"
     assert c.patch(f"/api/collab/{mid}", json={"coderAccess": "x"}).status_code == 409
+
+
+# --- 이미지 ---
+
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489")
+
+
+def test_붙인_이미지는_회의_폴더에_두고_이름만_받는다(meeting):
+    name = collab.save_image(meeting["id"], PNG, "image/png")
+    assert collab.image_path(meeting["id"], name).read_bytes() == PNG
+    for bad in ("../meeting.json", "x.png", name.replace(".png", ".exe")):
+        with pytest.raises(KeyError):
+            collab.image_path(meeting["id"], bad)
+    with pytest.raises(ValueError, match="이미지만"):
+        collab.save_image(meeting["id"], b"<svg/>", "image/svg+xml")
+    with pytest.raises(ValueError, match="10MB"):
+        collab.save_image(meeting["id"], b"0" * (collab.IMAGE_LIMIT + 1), "image/png")
+
+
+def test_컨트롤러_의견_코더_모두_붙인_이미지를_본다(meeting, fake):
+    calls, answers = fake
+    name = collab.save_image(meeting["id"], PNG, "image/png")
+    path = str(collab.image_path(meeting["id"], name))
+    collab.chat(meeting["id"], "", [name])  # 이미지만 보내도 된다
+    settle(meeting["id"])
+    assert path in calls[-1][1]
+    assert collab.log(meeting["id"])[0]["images"] == [name]
+    collab.ask_opinions(meeting["id"], "이 화면 어때?", [name])
+    settle(meeting["id"])
+    assert path in next(c for c in calls if c[0] == "fable")[1]
+    codex = next(c for c in calls if c[0] == "codex")
+    assert codex[5] == [path] and path not in codex[1]  # Codex 는 --image 로
+    answers["coder"] = coder_writes("b.py")
+    collab.code(meeting["id"], "고친다", [name])
+    settle(meeting["id"])
+    assert path in next(c for c in calls if c[0] == "coder")[1]
+    with pytest.raises(KeyError):
+        collab.chat(meeting["id"], "없는 이미지", ["0" * 32 + ".png"])
+
+
+def test_Codex_는_이미지를_질문_자리_앞에_붙인다(monkeypatch):
+    seen = []
+    done = {"type": "item.completed", "item": {"type": "agent_message", "text": "의견"}}
+
+    def run(args, cwd, stdin=""):
+        seen.append(args)
+        return 0, json.dumps(done), ""
+
+    monkeypatch.setattr(collab.runner, "run", run)
+    collab._codex("C:/p", "q", "gpt-6.2-sol", None, ["C:/a.png"])
+    collab._codex("C:/p", "q", "gpt-6.2-sol", "t-1", ["C:/a.png"])
+    for args in seen:
+        assert args[-2:] in (["--image=C:/a.png", "-"],) and args[-1] == "-"
+
+
+def test_API_로_이미지를_올리고_받아_보고_붙여_보낸다(client, fake):
+    import base64
+
+    c, key = client
+    mid = c.post("/api/collab", json={"name": "회의", "project": key}).json()["meeting"]["id"]
+    data = base64.b64encode(PNG).decode()
+    name = c.post(f"/api/collab/{mid}/images", json={"type": "image/png", "data": data}).json()[
+        "name"
+    ]
+    assert c.get(f"/api/collab/{mid}/images/{name}").content == PNG
+    assert c.get(f"/api/collab/{mid}/images/..%2Fmeeting.json").status_code == 404
+    bad = c.post(f"/api/collab/{mid}/images", json={"type": "image/png", "data": "@@"})
+    assert bad.status_code == 409
+    c.post(f"/api/collab/{mid}/chat", json={"text": "봐 줘", "images": [name]})
+    settle(mid)
+    assert c.get(f"/api/collab/{mid}").json()["log"][0]["images"] == [name]

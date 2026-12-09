@@ -539,6 +539,8 @@ export interface CollabEntry {
   /** 의견이 답한 질문 (opinion_request 의 id) */
   request?: string
   model?: string
+  /** 붙인 이미지 이름 (사용자 메시지 · 질문 · 작업 지시) */
+  images?: string[]
 }
 export interface CollabManage {
   action: 'reset' | 'compact'

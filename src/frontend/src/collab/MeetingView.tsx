@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import { collabAct, fetchMeeting, manageMeeting, patchMeeting } from '../api/client'
 import { ContextMeter } from '../components/ContextMeter'
+import { Thumbs } from './Attachments'
+import { useImageAttach } from './useImageAttach'
 import { BUTTON, INPUT, WARNING, reasonOf } from '../components/styles'
 import { useTabActive } from '../hooks/useTabActive'
 import { MarkdownView } from '../projects/MarkdownView'
@@ -120,8 +122,9 @@ export function MeetingView({ meetingId, onChanged }: { meetingId: string; onCha
                 </div>
               ) : (
                 <Composer
+                  meetingId={meetingId}
                   disabled={busy.includes('controller')}
-                  onSend={(text) => act(collabAct(meetingId, 'chat', text))}
+                  onSend={(text, images) => act(collabAct(meetingId, 'chat', text, images))}
                 />
               )}
             </>
@@ -270,6 +273,18 @@ function Conversation({
 }) {
   if (entries.length === 0) return null
   // 질문안 · 작업 지시를 이미 보냈나: 그 답 뒤에 사람이 보낸 요청이 있으면
+  // 카드에 이어 붙일 이미지: 같은 종류의 요청을 마지막으로 보낸 뒤로 내가 붙인 이미지들
+  const imagesBefore = (entry: CollabEntry, kind: string) => {
+    const at = log.indexOf(entry)
+    let from = 0
+    for (let i = at - 1; i >= 0; i--) {
+      if (log[i].role === 'user' && log[i].kind === kind) {
+        from = i + 1
+        break
+      }
+    }
+    return log.slice(from, at).flatMap((x) => (x.role === 'user' && x.kind === 'chat' ? (x.images ?? []) : []))
+  }
   const sentAfter = (entry: CollabEntry, kind: string) => {
     const at = log.indexOf(entry)
     return log.slice(at + 1).some((e) => e.role === 'user' && e.kind === kind)
@@ -307,7 +322,10 @@ function Conversation({
               {e.kind === 'error' ? (
                 <p className="text-sm text-[#f0b8a4]">{e.text}</p>
               ) : mine ? (
-                <p className="text-[15px] whitespace-pre-wrap text-gray-100">{e.text}</p>
+                <>
+                  <Thumbs meetingId={meetingId} names={e.images ?? []} />
+                  {e.text && <p className="text-[15px] whitespace-pre-wrap text-gray-100">{e.text}</p>}
+                </>
               ) : (
                 <MarkdownView text={e.text || '(글 없음)'} path="" mdFiles={NO_FILES} onOpen={NO_OPEN} compact />
               )}
@@ -318,8 +336,10 @@ function Conversation({
                 button="의견 받기"
                 initial={e.actions.opinion}
                 sent={sentAfter(e, 'opinion_request')}
+                meetingId={meetingId}
+                images={imagesBefore(e, 'opinion_request')}
                 disabled={busy.includes('fable') || busy.includes('codex')}
-                onSend={(text) => onAct(collabAct(meetingId, 'opinions', text))}
+                onSend={(text, images) => onAct(collabAct(meetingId, 'opinions', text, images))}
               />
             )}
             {e.actions?.manage && (
@@ -335,8 +355,10 @@ function Conversation({
                 button="코딩 맡기기"
                 initial={e.actions.code}
                 sent={sentAfter(e, 'code_request')}
+                meetingId={meetingId}
+                images={imagesBefore(e, 'code_request')}
                 disabled={busy.includes('coder')}
-                onSend={(text) => onAct(collabAct(meetingId, 'code', text))}
+                onSend={(text, images) => onAct(collabAct(meetingId, 'code', text, images))}
                 extra={
                   <select
                     title="프로젝트 폴더에 쓴 변경은 가지에 들어가지 않아 합치기 · 버리기로 되돌릴 수 없습니다"
@@ -389,18 +411,25 @@ function Proposal({
   disabled,
   onSend,
   extra,
+  meetingId,
+  images,
 }: {
   title: string
   button: string
   initial: string
   sent: boolean
   disabled: boolean
-  onSend: (text: string) => Promise<boolean>
+  onSend: (text: string, images: string[]) => Promise<boolean>
+  meetingId: string
+  /** 이어 붙일 이미지 (뺄 수 있다) */
+  images: string[]
   /** 보내기 버튼 왼쪽에 둘 것 (작업 지시: 코더 권한) */
   extra?: ReactNode
 }) {
   const [text, setText] = useState(initial)
   const [sending, setSending] = useState(false)
+  const [removed, setRemoved] = useState<string[]>([])
+  const kept = images.filter((n) => !removed.includes(n))
   if (sent) {
     return (
       <details className="mt-2 rounded-md border border-edge px-3 py-2 text-xs text-gray-500">
@@ -412,6 +441,7 @@ function Proposal({
   return (
     <div className="mt-2 rounded-md border border-accent/50 bg-[#1f242b] px-3 py-2.5">
       <p className="mb-1.5 text-xs text-gray-400">{title}</p>
+      <Thumbs meetingId={meetingId} names={kept} onRemove={(n) => setRemoved((x) => [...x, n])} />
       <textarea
         className={`${INPUT} max-h-[60vh] min-h-40 resize-y field-sizing-content text-[14px] leading-relaxed`}
         value={text}
@@ -425,7 +455,7 @@ function Proposal({
           disabled={disabled || sending || !text.trim()}
           onClick={async () => {
             setSending(true)
-            await onSend(text)
+            await onSend(text, kept)
             setSending(false)
           }}
         >
@@ -477,34 +507,63 @@ function CoderCard({
 }
 
 /** 컨트롤러에게 보내는 입력. Enter 로 보내고 Shift+Enter 로 줄을 바꾼다 */
-function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: string) => Promise<boolean> }) {
+function Composer({
+  meetingId,
+  disabled,
+  onSend,
+}: {
+  meetingId: string
+  disabled: boolean
+  onSend: (text: string, images: string[]) => Promise<boolean>
+}) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
+  const attach = useImageAttach(meetingId)
+  const empty = !text.trim() && attach.names.length === 0
   async function send() {
-    if (!text.trim() || disabled || sending) return
+    if (empty || attach.uploading || disabled || sending) return
     setSending(true)
-    const ok = await onSend(text)
+    const ok = await onSend(text, attach.names)
     setSending(false)
-    if (ok) setText('')
+    if (ok) {
+      setText('')
+      attach.clear()
+    }
   }
   return (
-    <div className="flex items-end gap-2">
-      <textarea
-        className={`${INPUT} max-h-48 min-h-[60px] resize-y text-[14px] leading-relaxed`}
-        placeholder={disabled ? '컨트롤러가 답하는 중…' : '컨트롤러에게 (Enter 보내기 · Shift+Enter 줄 바꿈)'}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          // 한글 조합 중의 Enter 는 글자를 끝내는 것이라 보내지 않는다
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault()
-            send()
+    <div onDragOver={(e) => e.preventDefault()} onDrop={attach.drop}>
+      <Thumbs meetingId={meetingId} names={attach.names} onRemove={attach.remove} />
+      {(attach.uploading || attach.error) && (
+        <p className={`mb-1.5 text-xs ${attach.error ? 'text-danger' : 'text-gray-500'}`}>
+          {attach.error ?? '이미지를 올리는 중…'}
+        </p>
+      )}
+      <div className="flex items-end gap-2">
+        <textarea
+          className={`${INPUT} max-h-48 min-h-[60px] resize-y text-[14px] leading-relaxed`}
+          placeholder={
+            disabled ? '컨트롤러가 답하는 중…' : '컨트롤러에게 (Enter 보내기 · Shift+Enter 줄 바꿈 · 이미지 붙여넣기)'
           }
-        }}
-      />
-      <button type="button" className={`${BUTTON} border-accent`} disabled={disabled || sending || !text.trim()} onClick={send}>
-        보내기
-      </button>
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={attach.paste}
+          onKeyDown={(e) => {
+            // 한글 조합 중의 Enter 는 글자를 끝내는 것이라 보내지 않는다
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              send()
+            }
+          }}
+        />
+        <button
+          type="button"
+          className={`${BUTTON} border-accent`}
+          disabled={disabled || sending || empty || attach.uploading}
+          onClick={send}
+        >
+          보내기
+        </button>
+      </div>
     </div>
   )
 }

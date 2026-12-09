@@ -247,7 +247,18 @@ export const collabAct = (
   id: string,
   act: 'chat' | 'opinions' | 'code' | 'merge' | 'discard' | 'stop' | 'close' | 'reopen',
   text?: string,
-) =>
-  send<CollabView>('POST', `${meeting(id)}/${act}`, text == null ? undefined : { text })
+  images: string[] = [],
+) => send<CollabView>('POST', `${meeting(id)}/${act}`, text == null ? undefined : { text, images })
+export const collabImageUrl = (id: string, name: string) => `${meeting(id)}/images/${name}`
+/** 이미지를 base64 로 올린다. 돌려받은 이름을 보낼 때 images 에 넣는다 */
+export async function uploadCollabImage(id: string, file: Blob) {
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+  return send<{ name?: string }>('POST', `${meeting(id)}/images`, { type: file.type, data })
+}
 export const manageMeeting = (id: string, action: 'reset' | 'compact', role: string) =>
   send<CollabView>('POST', `${meeting(id)}/manage`, { action, role })
