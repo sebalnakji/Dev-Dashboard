@@ -105,6 +105,7 @@ def view(meeting_id: str) -> JSONResponse:
 class PatchBody(BaseModel):
     name: str | None = None
     codexModel: str | None = None  # noqa: N815 — 화면과 같은 이름
+    coderAccess: str | None = None  # noqa: N815
 
 
 @router.patch("/{meeting_id}")
@@ -114,6 +115,8 @@ def patch(meeting_id: str, body: PatchBody) -> JSONResponse:
             collab.rename(meeting_id, body.name)
         if body.codexModel is not None:
             collab.set_codex_model(meeting_id, body.codexModel)
+        if body.coderAccess is not None:
+            collab.set_coder_access(meeting_id, body.coderAccess)
 
     return _answer(meeting_id, change)
 

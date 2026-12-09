@@ -46,6 +46,9 @@ logger = logging.getLogger(__name__)
 ROLES = ("controller", "fable", "codex", "coder")
 CLAUDE_MODELS = {"controller": "opus", "fable": "claude-fable-5-2", "coder": "opus"}
 CODEX_MODELS = ("gpt-6.2-sol", "gpt-6.2-astra")
+CODER_ACCESS = {"branch": "가지 안에서만", "project": "프로젝트 폴더까지"}
+"""코더가 고칠 수 있는 곳. 코더는 묻는 창이 없는 claude -p 라 권한 밖의 일은 바로 거절된다 —
+git 에서 빠진 문서 폴더처럼 원래 폴더에 써야 하는 일은 project 로 연다 (--add-dir)."""
 EFFORT = "high"
 """네 역할 모두 같은 추론 수준 (사용자 결정). 각 CLI 의 기본 설정과 상관없이 직접 붙인다."""
 NAME_MAX = 40
@@ -83,6 +86,9 @@ CONTROLLER_PROMPT = """너는 협업 회의의 컨트롤러다. 한국어로 답
 ```관리
 압축: Fable
 ```
+8. [코더 권한] 줄이 코더가 고칠 수 있는 곳을 알려 준다. '가지 안에서만' 이면 코더는 작업용 복사본
+   밖(원래 프로젝트 폴더, git 에서 빠진 폴더)을 읽거나 쓰지 못한다. 그런 일이면 작업 지시 전에
+   사용자에게 작업 지시 카드의 '코더 권한' 을 '프로젝트 폴더까지' 로 바꾸라고 말한다.
 """
 
 OPINION_PROMPT = """너는 협업 회의에서 의견을 내는 역할이다. 한국어로 답한다.
@@ -406,6 +412,15 @@ def rename(meeting_id: str, name: object) -> dict:
     return _edit(meeting_id, lambda m: m.update(name=clean))
 
 
+def set_coder_access(meeting_id: str, access: str) -> dict:
+    """코더 권한. 다음 작업 지시부터 적용된다 (지시마다 claude -p 를 새로 띄운다)."""
+    if access not in CODER_ACCESS:
+        raise ValueError("코더 권한은 " + " · ".join(CODER_ACCESS) + " 중 하나입니다")
+    if "coder" in runner.busy(meeting_id):
+        raise ValueError("코더가 일하는 동안에는 바꿀 수 없습니다")
+    return _edit(meeting_id, lambda m: m.update(coderAccess=access))
+
+
 def set_codex_model(meeting_id: str, model: str) -> dict:
     if model not in CODEX_MODELS:
         raise ValueError("Codex 모델은 " + " · ".join(CODEX_MODELS) + " 중 하나입니다")
@@ -489,6 +504,7 @@ def _claude(
     session: str | None,
     mode: str,
     new: str | None = None,
+    dirs: tuple[str, ...] = (),
 ) -> tuple[str, str | None]:
     """claude -p 한 번. (답, 대화 번호). 실패하면 RuntimeError. session 이 있으면 그 대화를 잇고,
     없으면 new(미리 정한 번호)나 새 번호로 연다.
@@ -498,6 +514,8 @@ def _claude(
     args = [agents.claude_exe(), "-p", "--model", model, "--effort", EFFORT]
     args += ["--output-format", "json", "--permission-mode", mode]
     args += ["--append-system-prompt-file", str(_prompt_file(system))]
+    for d in dirs:
+        args += ["--add-dir", d]
     if mode == "acceptEdits":
         args += ["--allowedTools", "Bash"]  # 테스트 · 커밋 — 작업용 복사본 안에서만 돈다
     if session:
@@ -711,7 +729,8 @@ def _footer(m: dict) -> str:
         parts.append(f"{LABEL[role]} {percent}%{comp}")
     task = m.get("task")
     head = f"[할 일] T-{task['number']}\n" if task else ""
-    return f"\n\n---\n{head}[컨텍스트] " + " / ".join(parts)
+    access = CODER_ACCESS[m.get("coderAccess", "branch")]
+    return f"\n\n---\n{head}[코더 권한] {access}\n[컨텍스트] " + " / ".join(parts)
 
 
 def _controller_turn(meeting_id: str, prompt: str, kind: str = "reply") -> None:
@@ -848,6 +867,12 @@ def code(meeting_id: str, instruction: str) -> None:
             if task
             else ""
         )
+        project = m.get("coderAccess") == "project"
+        if project:
+            note += (
+                f"[코더 권한] 원래 프로젝트 폴더 {m['root']} 도 읽고 쓸 수 있다. 그 폴더에 쓴"
+                " 변경은 이 가지에 들어가지 않는다.\n\n"
+            )
         resume = m["sessions"].get("coder")
         text, session = _claude(
             job["path"],
@@ -857,6 +882,7 @@ def code(meeting_id: str, instruction: str) -> None:
             resume,
             "acceptEdits",
             None if resume else _new_session(m, "coder"),
+            (m["root"],) if project else (),
         )
         _session(meeting_id, "coder", session)
         append(meeting_id, "coder", "report", text, branch=job["branch"])

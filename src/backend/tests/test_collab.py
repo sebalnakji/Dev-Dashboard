@@ -57,11 +57,11 @@ def fake(monkeypatch):
     calls: list[tuple] = []
     answers: dict[str, object] = {}
 
-    def claude(cwd, prompt, model, system, session, mode, new=None):
+    def claude(cwd, prompt, model, system, session, mode, new=None, dirs=()):
         role = {collab.CONTROLLER_PROMPT: "controller", collab.OPINION_PROMPT: "fable"}.get(
             system, "coder"
         )
-        calls.append((role, prompt, session, mode, cwd, new))
+        calls.append((role, prompt, session, mode, cwd, new, dirs))
         answer = answers.get(role, f"{role} 답")
         if callable(answer):
             answer = answer(cwd, prompt)
@@ -336,7 +336,10 @@ def test_Claude_는_노력_high_로_지시문은_파일로_질문은_표준_입�
     assert stdin == "줄1\n줄2" and "--effort" in args and args[args.index("--effort") + 1] == "high"
     prompt_file = Path(args[args.index("--append-system-prompt-file") + 1])
     assert prompt_file.read_text(encoding="utf-8") == "지시\n둘째 줄"
-    assert "--resume" not in args and "--allowedTools" not in args
+    assert "--resume" not in args and "--allowedTools" not in args and "--add-dir" not in args
+    collab._claude("C:/w", "q", "opus", "s", None, "acceptEdits", dirs=("C:/p",))
+    args = seen[1][0]
+    assert args[args.index("--add-dir") + 1] == "C:/p"
 
 
 # --- API ---
@@ -587,3 +590,51 @@ def test_같은_이름의_회의가_둘이면_할_일_주인_이름을_가른다
     owner = lambda m: records.tasks.read_meta(tasks_dir("key-1") / m["task"]["file"])["session"]  # noqa: E731
     assert owner(a) == "모델협업 · 같은 이름"
     assert owner(b) == "모델협업 · 같은 이름 2"
+
+
+# --- 코더 권한 ---
+
+
+def test_코더_권한은_기본이_가지_안이고_프로젝트_폴더까지_열면_다음_지시부터_그_폴더를_더한다(
+    meeting, fake, repo
+):
+    """코더는 묻는 창이 없는 claude -p 라, git 에서 빠진 폴더처럼 원래 폴더에 쓸 일은 미리 열어야 한다."""
+    calls, answers = fake
+    answers["coder"] = coder_writes("b.py")
+    collab.code(meeting["id"], "b.py 를 만든다")
+    settle(meeting["id"])
+    first = [c for c in calls if c[0] == "coder"][-1]
+    assert first[6] == () and "[코더 권한]" not in first[1]
+    collab.set_coder_access(meeting["id"], "project")
+    collab.code(meeting["id"], "docs 를 고친다")
+    settle(meeting["id"])
+    again = [c for c in calls if c[0] == "coder"][-1]
+    assert again[6] == (meeting["root"],) and again[2] == first[5]  # 같은 대화를 잇는다
+    assert f"원래 프로젝트 폴더 {meeting['root']}" in again[1]
+    with pytest.raises(ValueError, match="중 하나"):
+        collab.set_coder_access(meeting["id"], "all")
+
+
+def test_코더가_일하는_동안에는_권한을_바꾸지_않는다(meeting, monkeypatch):
+    monkeypatch.setattr(collab.runner, "busy", lambda mid: ["coder"])
+    with pytest.raises(ValueError, match="일하는 동안"):
+        collab.set_coder_access(meeting["id"], "project")
+
+
+def test_컨트롤러에게_코더_권한을_알려_준다(meeting, fake):
+    calls, answers = fake
+    collab.chat(meeting["id"], "안녕")
+    settle(meeting["id"])
+    assert "[코더 권한] 가지 안에서만" in calls[-1][1]
+    collab.set_coder_access(meeting["id"], "project")
+    collab.chat(meeting["id"], "다시")
+    settle(meeting["id"])
+    assert "[코더 권한] 프로젝트 폴더까지" in calls[-1][1]
+
+
+def test_API_로_코더_권한을_바꾼다(client, fake):
+    c, key = client
+    mid = c.post("/api/collab", json={"name": "회의", "project": key}).json()["meeting"]["id"]
+    body = c.patch(f"/api/collab/{mid}", json={"coderAccess": "project"}).json()
+    assert body["meeting"]["coderAccess"] == "project"
+    assert c.patch(f"/api/collab/{mid}", json={"coderAccess": "x"}).status_code == 409

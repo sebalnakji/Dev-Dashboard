@@ -236,7 +236,10 @@ export const createMeeting = (
   where: { project: string } | { root: string },
   task?: string,
 ) => send<CollabView>('POST', '/api/collab', { name, ...where, task })
-export const patchMeeting = (id: string, change: { name?: string; codexModel?: string }) =>
+export const patchMeeting = (
+  id: string,
+  change: { name?: string; codexModel?: string; coderAccess?: string },
+) =>
   send<CollabView>('PATCH', meeting(id), change)
 export const deleteMeeting = (id: string) => send<{ ok?: true }>('DELETE', meeting(id))
 /** chat · opinions · code: 글을 보낸다. merge · discard · stop: 글 없이 */

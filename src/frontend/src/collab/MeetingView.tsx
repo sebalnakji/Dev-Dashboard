@@ -127,7 +127,14 @@ export function MeetingView({ meetingId, onChanged }: { meetingId: string; onCha
             </>
           }
         >
-          <Conversation entries={main} log={log} busy={busy} meetingId={meetingId} onAct={act} />
+          <Conversation
+            entries={main}
+            log={log}
+            busy={busy}
+            meetingId={meetingId}
+            access={m.coderAccess ?? 'branch'}
+            onAct={act}
+          />
         </Pane>
 
         <Pane
@@ -251,12 +258,14 @@ function Conversation({
   log,
   busy,
   meetingId,
+  access,
   onAct,
 }: {
   entries: CollabEntry[]
   log: CollabEntry[]
   busy: CollabRole[]
   meetingId: string
+  access: 'branch' | 'project'
   onAct: (r: Promise<CollabView & { error?: string }>) => Promise<boolean>
 }) {
   if (entries.length === 0) return null
@@ -328,6 +337,18 @@ function Conversation({
                 sent={sentAfter(e, 'code_request')}
                 disabled={busy.includes('coder')}
                 onSend={(text) => onAct(collabAct(meetingId, 'code', text))}
+                extra={
+                  <select
+                    title="프로젝트 폴더에 쓴 변경은 가지에 들어가지 않아 합치기 · 버리기로 되돌릴 수 없습니다"
+                    value={access}
+                    disabled={busy.includes('coder')}
+                    onChange={(ev) => onAct(patchMeeting(meetingId, { coderAccess: ev.target.value }))}
+                    className="cursor-pointer rounded-[5px] border border-edge bg-btn px-1.5 py-[3px] text-xs text-gray-200"
+                  >
+                    <option value="branch">코더 권한: 가지 안에서만</option>
+                    <option value="project">코더 권한: 프로젝트 폴더까지</option>
+                  </select>
+                }
               />
             )}
           </article>
@@ -367,6 +388,7 @@ function Proposal({
   sent,
   disabled,
   onSend,
+  extra,
 }: {
   title: string
   button: string
@@ -374,6 +396,8 @@ function Proposal({
   sent: boolean
   disabled: boolean
   onSend: (text: string) => Promise<boolean>
+  /** 보내기 버튼 왼쪽에 둘 것 (작업 지시: 코더 권한) */
+  extra?: ReactNode
 }) {
   const [text, setText] = useState(initial)
   const [sending, setSending] = useState(false)
@@ -393,7 +417,8 @@ function Proposal({
         value={text}
         onChange={(e) => setText(e.target.value)}
       />
-      <div className="mt-2 flex justify-end">
+      <div className="mt-2 flex items-center justify-end gap-2">
+        {extra}
         <button
           type="button"
           className={`${BUTTON} border-accent`}

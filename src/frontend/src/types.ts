@@ -517,6 +517,8 @@ export interface CollabMeeting {
   root: string
   createdAt: string
   codexModel: string
+  /** 코더가 고칠 수 있는 곳. 없으면 branch */
+  coderAccess?: 'branch' | 'project'
   /** 코더가 일하는 가지 (합치거나 버리기 전까지) */
   job: { branch: string; path: string; base: string } | null
   /** 회의 하나 = 프로젝트의 할 일 하나 */
