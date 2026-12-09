@@ -333,7 +333,29 @@ function Conversation({
           </article>
         )
       })}
+      {busy.includes('controller') && <Generating />}
     </>
+  )
+}
+
+/** 컨트롤러가 답하는 동안 답이 올 자리에 둔다. 머리줄의 작은 표시만으로는 진행 중인지 알기 어려웠다 */
+function Generating() {
+  return (
+    <article className="mb-5" aria-live="polite">
+      <p className="mb-1.5 text-xs text-on">{WHO.controller}</p>
+      <div className="flex items-center gap-2 rounded-md border-l-2 border-on bg-[#262f29] px-4 py-3 text-sm text-gray-300">
+        답변 생성 중입니다
+        <span className="flex gap-1" aria-hidden>
+          {[0, 200, 400].map((delay) => (
+            <span
+              key={delay}
+              className="h-1.5 w-1.5 rounded-full bg-on motion-safe:animate-pulse"
+              style={{ animationDelay: `${delay}ms` }}
+            />
+          ))}
+        </span>
+      </div>
+    </article>
   )
 }
 
