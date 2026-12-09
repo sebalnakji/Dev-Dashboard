@@ -322,7 +322,7 @@ function Conversation({
             )}
             {e.actions?.code && (
               <Proposal
-                title="작업 지시 — 코더가 새 가지에서 고칩니다"
+                title="작업 지시"
                 button="코딩 맡기기"
                 initial={e.actions.code}
                 sent={sentAfter(e, 'code_request')}
@@ -389,7 +389,7 @@ function Proposal({
     <div className="mt-2 rounded-md border border-accent/50 bg-[#1f242b] px-3 py-2.5">
       <p className="mb-1.5 text-xs text-gray-400">{title}</p>
       <textarea
-        className={`${INPUT} min-h-24 resize-y text-[13px] leading-relaxed`}
+        className={`${INPUT} max-h-[60vh] min-h-40 resize-y field-sizing-content text-[14px] leading-relaxed`}
         value={text}
         onChange={(e) => setText(e.target.value)}
       />
