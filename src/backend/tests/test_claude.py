@@ -356,6 +356,7 @@ def svc(tmp_path, monkeypatch):
         agents, "resume", lambda cwd, conv: calls.append(("resume", cwd, conv)) or None
     )
     monkeypatch.setattr(agents, "confirm_started", lambda sid, limit=25: None)
+    monkeypatch.setattr(agents, "ensure_remote", lambda sid: calls.append(("remote", sid)))
     s = SessionService(tmp_path / "sessions.json")
     # 오래 걸리는 일은 뒤에서 도는 일이라, 시험에서는 돌리지 않고 무엇을 돌릴지만 적는다
     s._background = lambda fn, *args: calls.append(("bg", fn, args))
@@ -422,6 +423,25 @@ def test_이어_열기는_all_의_처음_대화_번호로(svc):
     assert svc.start(row) == "이미 처리 중입니다"
     run_background(svc)
     assert ("resume", svc.cwd, FIRST_A) in svc.calls
+    # 원격 제어를 먼저 넣고 띄운다 — 앱과 끊긴 채 뜨지 않게
+    assert svc.calls.index(("remote", ID_A)) < svc.calls.index(("resume", svc.cwd, FIRST_A))
+
+
+def test_원격_제어가_저장되지_않은_세션은_옵션에_넣는다(tmp_path, monkeypatch):
+    """실행 중에 켠 원격 제어는 저장되지 않아, 다시 켜지면 앱과 끊긴 채 떴다."""
+    monkeypatch.setattr(agents, "JOBS", tmp_path)
+    job = tmp_path / "abcd1234"
+    job.mkdir()
+    state = {"state": "blocked", "respawnFlags": ["--name", "a", "--model", "opus"], "keep": 1}
+    (job / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert agents.ensure_remote("abcd1234") is True
+    saved = json.loads((job / "state.json").read_text(encoding="utf-8"))
+    assert saved["respawnFlags"] == ["--name", "a", "--model", "opus", "--remote-control"]
+    assert saved["keep"] == 1  # 다른 내용은 그대로
+    assert agents.ensure_remote("abcd1234") is False  # 이미 있으면 그대로
+    assert agents.ensure_remote("없음") is False  # 기록이 없으면 건드리지 않는다
+    (job / "state.json").write_text(json.dumps({"state": "done"}), encoding="utf-8")
+    assert agents.ensure_remote("abcd1234") is False  # 옵션 목록이 없으면 건드리지 않는다
 
 
 def test_꺼진_세션의_대화는_관리자가_기억하는_마지막_번호로(svc, monkeypatch):

@@ -200,6 +200,30 @@ def respawn_flags(session_id: str) -> list[str]:
     return [f for f in flags if isinstance(f, str)] if isinstance(flags, list) else []
 
 
+def ensure_remote(session_id: str) -> bool:
+    """꺼진 세션의 저장된 실행 옵션(관리자 기록 state.json 의 respawnFlags)에 원격 제어가 없으면
+    넣는다. 넣었으면 True.
+
+    앱이나 터미널에서 만들고 실행 중에 원격 제어를 켠 세션은 그 옵션이 저장되지 않는다. 그런
+    세션은 다시 켜지면(연결 · 업데이트 뒤 다시 띄움) 앱과 끊긴 채 뜬다. 이어 띄우는 명령에 옵션을
+    붙이면 복사본이 생기므로(resume), 저장된 옵션에 넣어 둔다 — 관리자가 그 옵션으로 띄우고
+    정상 옵션으로 다시 저장한다. 목록 번호 그대로 새 앱 연결이 생김을 시험 세션으로 확인했다
+    (2.1.347). 켜진 세션에는 쓰지 않는다 — 관리자가 이 파일을 계속 고친다."""
+    path = JOBS / session_id / "state.json"
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    flags = state.get("respawnFlags") if isinstance(state, dict) else None
+    if not isinstance(flags, list) or "--remote-control" in flags:
+        return False
+    state["respawnFlags"] = [*flags, "--remote-control"]
+    tmp = path.with_name(f"state.json.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return True
+
+
 def restore(
     cwd: str, conversation: str, flags: list[str], name: str | None, remote: bool = True
 ) -> str | None:

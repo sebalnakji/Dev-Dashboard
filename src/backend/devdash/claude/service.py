@@ -387,6 +387,8 @@ class SessionService:
             err = "아직 정리 중이라 연결하지 못했습니다. 잠시 뒤 다시 눌러 주세요"
         else:
             try:
+                # 앱과 끊긴 채 뜨지 않게 — 원격 제어가 저장되지 않은 세션이 많다
+                agents.ensure_remote(sid)
                 err = agents.resume(row["cwd"], row["resumeId"]) or agents.confirm_started(sid)
             except Exception as ex:
                 err = f"연결 중 오류: {ex!r}"
