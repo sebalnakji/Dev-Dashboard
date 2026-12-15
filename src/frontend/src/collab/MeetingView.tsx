@@ -11,6 +11,11 @@ import type { CollabContext, CollabEntry, CollabManage, CollabRole, CollabView }
 
 /** 누가 일하는 동안은 자주, 쉴 때는 드물게 다시 읽는다 */
 const BUSY_MS = 2000
+/**
+ * 화면 밖의 대화 항목은 배치 · 그리기를 건너뛴다. 기록이 긴 회의(항목 100여 개)에서 글자 하나 칠 때마다
+ * 세 칸 전체를 다시 배치 · 그려 한 글자에 0.2초씩 걸렸다. 높이는 한 번 그린 값을 기억한다 (auto).
+ */
+const OFFSCREEN = '[content-visibility:auto] [contain-intrinsic-size:auto_240px]'
 const IDLE_MS = 6000
 const NO_FILES: string[] = []
 const NO_OPEN = () => {}
@@ -218,11 +223,12 @@ function Pane({
           const el = e.currentTarget
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
         }}
-        className="min-h-0 flex-1 overflow-auto px-5 py-4"
+        // 크기는 바깥(칸)이 정한다: 입력창에서 글자를 칠 때 이 안의 긴 대화를 다시 배치하지 않게 가둔다
+        className="min-h-0 flex-1 overflow-auto px-5 py-4 [contain:strict]"
       >
         {children}
       </div>
-      {footer && <div className="shrink-0 border-t border-edge px-4 py-3">{footer}</div>}
+      {footer && <div className="shrink-0 border-t border-edge px-4 py-3 [contain:layout_paint]">{footer}</div>}
     </section>
   )
 }
@@ -232,7 +238,7 @@ function Opinions({ entries, questions }: { entries: CollabEntry[]; questions: M
   return (
     <>
       {entries.map((e, i) => (
-        <article key={e.id} className={`py-5 ${i > 0 ? 'border-t border-edge' : 'pt-0'}`}>
+        <article key={e.id} className={`py-5 ${OFFSCREEN} ${i > 0 ? 'border-t border-edge' : 'pt-0'}`}>
           {e.request && questions.get(e.request) && (
             <p className="mb-2 line-clamp-3 text-xs text-gray-500" title={questions.get(e.request)!.text}>
               질문 · {questions.get(e.request)!.text}
@@ -303,7 +309,7 @@ function Conversation({
         const label =
           e.kind === 'code_request' ? '작업 지시를 보냄' : e.kind === 'summary' ? '의견 정리' : e.kind === 'review' ? '코더 결과 검토' : e.kind === 'report' ? '보고' : ''
         return (
-          <article key={e.id} className="mb-5">
+          <article key={e.id} className={`mb-5 ${OFFSCREEN}`}>
             <p className="mb-1.5 text-xs text-gray-500">
               <span className={mine ? 'text-accent' : e.role === 'coder' ? 'text-violet-300' : 'text-on'}>{WHO[e.role]}</span>
               {label && ` · ${label}`} · {clock(e.at)}
