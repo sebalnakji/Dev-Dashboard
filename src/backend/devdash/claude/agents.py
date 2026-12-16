@@ -200,6 +200,41 @@ def respawn_flags(session_id: str) -> list[str]:
     return [f for f in flags if isinstance(f, str)] if isinstance(flags, list) else []
 
 
+def _edit_state(session_id: str, change) -> bool:
+    """관리자 기록(state.json)을 고쳐 다시 쓴다. change(state) 가 True 를 돌려줄 때만 쓴다."""
+    path = JOBS / session_id / "state.json"
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(state, dict) or not change(state):
+        return False
+    tmp = path.with_name(f"state.json.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return True
+
+
+def rename_saved(session_id: str, name: str) -> bool:
+    """꺼진 세션의 저장된 이름(관리자 기록의 name 과 실행 옵션의 --name)을 바꾼다. 바꿨으면 True.
+
+    /rename 은 지금 대화의 이름만 바꿔, 다시 켜지면 저장된 --name 으로 돌아간다. 저장된 이름을
+    바꾸고 이으면 같은 목록 번호로 새 이름이 뜨고 다시 켜도 유지됨을 시험 세션으로 확인했다
+    (2.1.347). 켜진 세션에는 쓰지 않는다 — 관리자가 이 파일을 계속 고친다."""
+
+    def change(state: dict) -> bool:
+        flags = state.get("respawnFlags")
+        flags = list(flags) if isinstance(flags, list) else []
+        if "--name" in flags and flags.index("--name") + 1 < len(flags):
+            flags[flags.index("--name") + 1] = name
+        else:
+            flags = [f for f in flags if f != "--name"] + ["--name", name]
+        state.update(respawnFlags=flags, name=name, nameSource="user")
+        return True
+
+    return _edit_state(session_id, change)
+
+
 def ensure_remote(session_id: str) -> bool:
     """꺼진 세션의 저장된 실행 옵션(관리자 기록 state.json 의 respawnFlags)에 원격 제어가 없으면
     넣는다. 넣었으면 True.
@@ -209,19 +244,15 @@ def ensure_remote(session_id: str) -> bool:
     붙이면 복사본이 생기므로(resume), 저장된 옵션에 넣어 둔다 — 관리자가 그 옵션으로 띄우고
     정상 옵션으로 다시 저장한다. 목록 번호 그대로 새 앱 연결이 생김을 시험 세션으로 확인했다
     (2.1.347). 켜진 세션에는 쓰지 않는다 — 관리자가 이 파일을 계속 고친다."""
-    path = JOBS / session_id / "state.json"
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    flags = state.get("respawnFlags") if isinstance(state, dict) else None
-    if not isinstance(flags, list) or "--remote-control" in flags:
-        return False
-    state["respawnFlags"] = [*flags, "--remote-control"]
-    tmp = path.with_name(f"state.json.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
-    return True
+
+    def change(state: dict) -> bool:
+        flags = state.get("respawnFlags")
+        if not isinstance(flags, list) or "--remote-control" in flags:
+            return False
+        state["respawnFlags"] = [*flags, "--remote-control"]
+        return True
+
+    return _edit_state(session_id, change)
 
 
 def restore(

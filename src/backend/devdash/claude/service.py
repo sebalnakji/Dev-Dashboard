@@ -466,6 +466,47 @@ class SessionService:
         self._drop_cache()
         return None
 
+    # --- 이름 바꾸기 ---
+
+    def rename(self, row: dict, name: str, force: bool = False) -> Result:
+        """저장된 이름을 바꾼다. 켜진 세션은 해제 → 바꾸기 → 다시 연결 (켜진 동안은 관리자가
+        기록을 계속 고쳐 바꿀 수 없다). 해제를 막는 조건은 [해제] 와 같다."""
+        clean = (name or "").strip()
+        if not clean or "\n" in clean or len(clean) > 60:
+            return "이름은 한 줄, 60자까지 적어 주세요"
+        if clean == row.get("name"):
+            return None
+        if self._in_progress(row["id"]):
+            return "이미 처리 중입니다"
+        if not row.get("pid"):
+            return None if agents.rename_saved(row["id"], clean) else "세션 기록을 찾지 못했습니다"
+        if self._respawns(row):
+            return NO_TALK_STOP
+        if err := self._can_resume(row):
+            return err
+        if answer := self._check_stop(row, force, "이름을 바꾸려면 해제"):
+            return answer
+        self._ops[row["id"]] = ("stop", time.time())
+        end_session(row["pid"])
+
+        def finish() -> None:
+            sid = row["id"]
+            if not agents.wait_roster_clear(sid, limit=OP_TIMEOUT):
+                self._ops.pop(sid, None)
+                self._fail(sid, f"{display_name(row)} 이름 바꾸기 실패 — 해제가 끝나지 않았습니다")
+                return
+            renamed = agents.rename_saved(sid, clean)
+            self._ops[sid] = ("start", time.time())
+            self._resume(row)  # 못 바꿨어도 다시 연결은 한다 — 꺼 둔 채 두지 않게
+            if not renamed:
+                self._fail(
+                    sid, f"{display_name(row)} 이름 바꾸기 실패 — 세션 기록을 찾지 못했습니다"
+                )
+
+        self._background(finish)
+        self._drop_cache()
+        return None
+
     # --- 포그라운드 ---
 
     def foreground(self, row: dict) -> Result:

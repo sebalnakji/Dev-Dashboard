@@ -8,6 +8,7 @@ import {
   patchGroup,
   placeSession,
   postRestore,
+  postRename,
   postSessionAction,
   type SessionAction,
 } from '../api/client'
@@ -51,6 +52,7 @@ type Dialog =
   | { kind: 'new'; group: string | null }
   | { kind: 'addGroup' }
   | { kind: 'renameGroup'; name: string }
+  | { kind: 'renameSession'; row: SessionRow }
 
 /** 끌어 놓을 자리: 그 그룹의 index 번째 (끄는 세션을 뺀 목록 기준) */
 interface DropAt {
@@ -450,6 +452,7 @@ export function SessionPanel() {
                             label: `→ ${g || '분류 안 됨'}`,
                             onClick: () => move(row.id, g, rowsOf(g).length),
                           })),
+                        { label: '이름 바꾸기', onClick: () => (setMenu(null), setDialog({ kind: 'renameSession', row })) },
                         { label: '삭제', danger: true, onClick: () => act(row, 'delete') },
                       ]}
                     />
@@ -521,6 +524,24 @@ export function SessionPanel() {
             const result = await addGroup(name)
             if (result.ok) await refresh()
             return result
+          }}
+        />
+      )}
+      {dialog?.kind === 'renameSession' && (
+        <NameModal
+          title="세션 이름 바꾸기"
+          initial={dialog.row.name}
+          note={dialog.row.state === 'on' ? '켜진 세션이라 해제한 뒤 이름을 바꾸고 다시 연결합니다.' : undefined}
+          button={dialog.row.state === 'on' ? '해제 후 바꾸기' : '저장'}
+          onClose={() => setDialog(null)}
+          onSubmit={async (name) => {
+            const row = dialog.row
+            let result = await postRename(row.id, name)
+            if (result.confirm && window.confirm(result.confirm)) result = await postRename(row.id, name, true)
+            if (result.confirm) return { error: '취소했습니다.' }
+            if (!result.error && row.state === 'on') setPending((p) => ({ ...p, [row.id]: 'stopping' }))
+            await refresh()
+            return result.error ? result : { ok: true }
           }}
         />
       )}

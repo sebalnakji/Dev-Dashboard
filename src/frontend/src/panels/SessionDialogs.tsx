@@ -166,11 +166,16 @@ export function NameModal({
   initial,
   onClose,
   onSubmit,
+  note,
+  button = '저장',
 }: {
   title: string
   initial: string
   onClose: () => void
   onSubmit: (name: string) => Promise<ActionResult>
+  /** 입력칸 아래 안내 (켜진 세션: 해제 뒤 바꾼다) */
+  note?: string
+  button?: string
 }) {
   const [name, setName] = useState(initial)
   const [busy, setBusy] = useState(false)
@@ -199,7 +204,7 @@ export function NameModal({
             disabled={busy || !name.trim()}
             onClick={submit}
           >
-            저장
+            {button}
           </button>
         </>
       }
@@ -212,6 +217,7 @@ export function NameModal({
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => e.key === 'Enter' && name.trim() && !busy && submit()}
       />
+      {note && <p className="mt-2 text-xs text-gray-500">{note}</p>}
     </Modal>
   )
 }

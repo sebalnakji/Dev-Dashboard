@@ -134,6 +134,16 @@ def stop_session(request: Request, session_id: str, body: ForceBody | None = Non
     return _with_row(request, session_id, lambda s, row: s.stop(row, force=force))
 
 
+class RenameBody(BaseModel):
+    name: str
+    force: bool = False
+
+
+@router.post("/claude/sessions/{session_id}/rename")
+def rename_session(request: Request, session_id: str, body: RenameBody) -> JSONResponse:
+    return _with_row(request, session_id, lambda s, row: s.rename(row, body.name, body.force))
+
+
 @router.post("/claude/sessions/{session_id}/foreground")
 def foreground_session(request: Request, session_id: str) -> JSONResponse:
     return _with_row(request, session_id, lambda s, row: s.foreground(row))

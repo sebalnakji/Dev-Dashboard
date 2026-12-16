@@ -1160,3 +1160,68 @@ def test_세션은_종료_코드_0_으로_끝나고_하위도_끊긴다():
     if CLEAN_EXIT:
         assert code == 0
     end_session(proc.pid)  # 이미 없어도 조용히 끝난다
+
+
+# --- 이름 바꾸기 ---
+
+
+def test_저장된_이름을_바꾸면_실행_옵션과_기록의_이름이_함께_바뀐다(tmp_path, monkeypatch):
+    """/rename 만으로는 다시 켜질 때 저장된 --name 으로 돌아간다."""
+    monkeypatch.setattr(agents, "JOBS", tmp_path)
+    job = tmp_path / "abcd1234"
+    job.mkdir()
+    flags = ["--name", "옛 이름", "--model", "opus"]
+    (job / "state.json").write_text(
+        json.dumps({"name": "옛 이름", "respawnFlags": flags, "keep": 1}), encoding="utf-8"
+    )
+    assert agents.rename_saved("abcd1234", "새 이름") is True
+    saved = json.loads((job / "state.json").read_text(encoding="utf-8"))
+    assert saved["respawnFlags"] == ["--name", "새 이름", "--model", "opus"]
+    assert saved["name"] == "새 이름" and saved["nameSource"] == "user" and saved["keep"] == 1
+    # --name 이 없던 세션(앱에서 만듦)은 붙인다
+    (job / "state.json").write_text(
+        json.dumps({"respawnFlags": ["--model", "opus"]}), encoding="utf-8"
+    )
+    agents.rename_saved("abcd1234", "이름")
+    assert json.loads((job / "state.json").read_text(encoding="utf-8"))["respawnFlags"] == [
+        "--model", "opus", "--name", "이름",
+    ]  # fmt: skip
+    assert agents.rename_saved("없음", "x") is False
+
+
+def test_꺼진_세션은_바로_이름을_바꾼다(svc, monkeypatch):
+    renamed = []
+    monkeypatch.setattr(
+        agents, "rename_saved", lambda sid, name: renamed.append((sid, name)) or True
+    )
+    svc.every.append(bg(ID_A, FIRST_A, "alpha", svc.cwd, state="done"))
+    row = svc.entry(ID_A)
+    assert not row.get("pid")
+    assert svc.rename(row, "  베타  ") is None
+    assert renamed == [(ID_A, "베타")]
+    assert svc.rename(row, "") and svc.rename(row, "두\n줄") and svc.rename(row, "x" * 61)
+    assert svc.rename(row, "alpha") is None and len(renamed) == 1  # 같은 이름이면 그대로
+
+
+def test_켜진_세션은_해제하고_바꾼_뒤_다시_연결한다(svc, monkeypatch):
+    order = []
+    monkeypatch.setattr(
+        agents, "rename_saved", lambda sid, name: order.append(("rename", name)) or True
+    )
+    monkeypatch.setattr(
+        agents, "wait_roster_clear", lambda sid, limit=0: order.append("cleared") or True
+    )
+    monkeypatch.setattr(agents, "ensure_remote", lambda sid: None)
+    monkeypatch.setattr(agents, "resume", lambda cwd, conv: order.append(("resume", conv)) or None)
+    svc.live.append(bg(ID_A, FIRST_A, "alpha", svc.cwd, pid=9, state="blocked", status="idle"))
+    row = svc.entry(ID_A)
+    assert svc.rename(row, "베타") is None
+    assert ("kill", row["pid"]) in svc.calls
+    run_background(svc)
+    assert order == ["cleared", ("rename", "베타"), "cleared", ("resume", FIRST_A)]
+
+
+def test_작업_중인_세션은_이름을_바꾸려고_끄지_않는다(svc):
+    svc.live.append(bg(ID_A, FIRST_A, "alpha", svc.cwd, pid=9, state="working", status="busy"))
+    assert "작업 중" in svc.rename(svc.entry(ID_A), "베타")
+    assert ("kill", 9) not in svc.calls
